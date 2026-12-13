@@ -2294,9 +2294,12 @@ def read_guard(fn, *a, default=None, optional=False, **k):
     return res
 
 
-def set_machine(state, note="", quiet=False):
+def set_machine(state, note="", quiet=False, alert=False):
     """1.8.5 (g4): quiet, no portal event (nor ntfy) for this move: the re-stop of an unrecognised open time page
-    after its self re-arm (pot_unrec_stop), whose first stop alerted the pilot already."""
+    after its self re-arm (pot_unrec_stop), whose first stop alerted the pilot already. 1.8.5 (g4): alert, the
+    portal event (and ntfy) though the state stays the same: a new stop of another kind under it (a CAPTCHA/MFA page
+    at that self re-arm's login, try_login); and a stop whose note is not that stop's ends its self re-arm
+    (pot_rearm_drop)."""
     moved = S.get("machine") != state
     if moved:
         log.info("state %s -> %s %s", S.get("machine"), state, note)
@@ -2304,11 +2307,13 @@ def set_machine(state, note="", quiet=False):
         S["since"] = now_iso()
     S["machine"] = state
     S["note"] = note
+    if str(state).startswith("stopped") and not pot_unrec_note_is(note):
+        pot_rearm_drop(note)
     save_state(S)
     pub("state", state)
     pub("state_attr", state_attrs(note))
-    # 1.6.0 (FW-0061): one portal event per new state; 1.8.5 (g4): none when quiet
-    if moved and not quiet and EXPORT["on"] and ROLES.machine_event(state):
+    # 1.6.0 (FW-0061): one portal event per new state; 1.8.5 (g4): none when quiet, one when alert
+    if (moved or alert) and not quiet and EXPORT["on"] and ROLES.machine_event(state):
         portal_event(ROLES.machine_event(state), {"state": state, "since": S["since"]})
 
 
@@ -3205,7 +3210,7 @@ def flica_refused_note(at):
 _NOT_REARM = object()
 
 
-def try_login(fl, reason, rearm=_NOT_REARM):
+def try_login(fl, reason, rearm=_NOT_REARM, self_rearm=False):
     """Single attempt. Parks the watcher on anything but success. 1.7.4 review: the login's time is saved before it
     starts, so one cut short (a restart) still counts for the login floor; the one more try a save gave (FL_AGAIN)
     is this login. 1.7.5 review: rearm, the rearm_note of the Re-arm this login is (rearm_claim): Pause turned on
@@ -3213,7 +3218,12 @@ def try_login(fl, reason, rearm=_NOT_REARM):
     second review: Pause on while the login page waits in the gate (a pilot's budget, the host's cap, the pacing) gives
     that login up too, whatever asked for it (login_given_up), and the time is saved again once that page passes the
     gate (login_reached), so the floor counts from when FLICA is reached. 1.7.5 third review: and once more at the
-    login's end, as its submit can wait in the gate for the budget too: the floor counts from its last FLICA load."""
+    login's end, as its submit can wait in the gate for the budget too: the floor counts from its last FLICA load.
+    1.8.5 (g4): self_rearm, the self re-arm of an unrecognised open time page's stop (pot_rearm_login): a
+    CAPTCHA/MFA/password page there is a new stop under the same state, so it alerts the pilot (set_machine alert) and
+    stays permanent; a login error (fl.login_error: a load error, no login form) puts the stop back on its back-off
+    (pot_rearm_retry) instead of stopped_login_failed. FLICA refusing the details stays as it is (never retried
+    unattended: an account lockout)."""
     prev = {k: S[k] for k in ("login_ts", FL_AGAIN) if k in S}
     S["login_ts"] = time.time()
     S.pop(FL_AGAIN, None)
@@ -3241,7 +3251,9 @@ def try_login(fl, reason, rearm=_NOT_REARM):
         return True
     pub("session", "OFF")
     if res == "blocked":
-        set_machine("stopped_unexpected", "FLICA asked for captcha/MFA/password change during login")
+        set_machine("stopped_unexpected", "FLICA asked for captcha/MFA/password change during login", alert=self_rearm)
+    elif self_rearm and getattr(fl, "login_error", None):  # 1.8.5 (g4): a load error, no refusal: back off
+        pot_rearm_retry(fl.login_error)
     elif is_pilot() and not getattr(fl, "login_error", None):  # the form came back: FLICA refused these details
         at = time.time()
         try:
@@ -15377,13 +15389,23 @@ CAPTCHA_STOP_NOTE = ("FLICA showed a CAPTCHA page on {where} (never answered); p
 # 1.8.5 (g4): an open time page is_pot_page does not recognise, POT_UNREC_MAX checks in a row, stops the Watcher as
 # before, but no longer for good (James's instance sat stopped Dec 10 to 13 while Ryan's read the same pot): it re-arms
 # itself, Re-arm's own path (one FLICA login, then the normal checks), POT_REARM_MIN[step] minutes after the stop, the
-# last step repeating while it keeps failing. A recognised page, a Re-arm press or a FLICA credentials save starts the
-# back-off again; Pause on holds it. No load beyond the normal check pace: worst case (hunting, never recognised) at
-# most 9 self re-arms a day, each a login (2 loads) and 3 checks of one pot page, under 50 loads a day. Every other stop
-# (CAPTCHA, MFA, layout change, 3 check errors) stays permanent. S pot_rearm: {step: the stops of this run, at: when
-# its self re-arm is due, None once taken}.
+# last step repeating while it keeps failing. A Re-arm press or a FLICA credentials save starts the back-off again;
+# 1.8.5 (g4): recognised pages only after a run of them (POT_REARM_GOOD_N in a row over POT_REARM_GOOD_S), so a
+# page recognised now and then between bad runs keeps the back-off growing, and at most POT_REARM_DAY_MAX self re-arm
+# logins in any 24 h (S pot_rearm_day), whatever happens. Pause on holds it. Only the run's first stop alerts the pilot
+# (portal, ntfy); a new run needs a self re-arm login and an hour of good reads after it, so at most 9 such alerts in
+# any 24 h. Worst case: 8 self re-arm logins a day (16 FLICA loads), each then at most the normal checks; with the
+# page never recognised, 3 checks of one pot page each, so 40 FLICA loads a day. Every other stop (CAPTCHA, MFA, layout
+# change, 3 check errors, no FLICA details) stays permanent, and so does a CAPTCHA/MFA page or a refusal at the self
+# re-arm's own login, which alerts the pilot like any new stop. S pot_rearm: {step: the stops of this run, at: when its
+# self re-arm is due (None once taken or for a stop of another kind), good / good_at: the recognised pages since the
+# last unrecognised one, and the time of the first}.
 POT_UNREC_MAX = 3
 POT_REARM_MIN = (15, 30, 60, 120, 240)
+POT_REARM_GOOD_N = 3
+POT_REARM_GOOD_S = 3600
+POT_REARM_DAY_MAX = 8
+POT_REARM_DAY = "pot_rearm_day"  # S: the times of the self re-arm logins of the last 24 h
 POT_UNREC_NOTE = f"open time page no longer recognised ({POT_UNREC_MAX} in a row)"
 POT_SELF_REARM_NOTE = "re-armed itself after an unrecognised open time page"  # its rearm_note and login reason
 POT_REARM_PAUSED = "it re-arms itself once Pause is off"
@@ -15414,13 +15436,78 @@ def _pot_rearm_rec():
     return step, at
 
 
+def _pot_rearm_full():
+    """1.8.5 (g4): S pot_rearm as a clean record {step, at, good, good_at} (a hand edit never stops a check)."""
+    r = S.get("pot_rearm")
+    r = r if isinstance(r, dict) else {}
+    step, at = _pot_rearm_rec()
+    good, since = r.get("good"), r.get("good_at")
+    return {"step": step, "at": at,
+            "good": good if isinstance(good, int) and not isinstance(good, bool) and good > 0 else 0,
+            "good_at": float(since) if isinstance(since, (int, float)) and not isinstance(since, bool) else None}
+
+
+def _pot_rearm_put(**kw):
+    """1.8.5 (g4): S pot_rearm with kw changed, saved."""
+    S["pot_rearm"] = {**_pot_rearm_full(), **kw}
+    save_state(S)
+
+
 def _pot_rearm_mins(step):
     return POT_REARM_MIN[min(max(step, 1), len(POT_REARM_MIN)) - 1]
 
 
-def pot_rearm_note(at, mins):
-    words = f"{mins // 60} h" if mins % 60 == 0 else f"{mins} min"
-    return f"{POT_UNREC_NOTE}; it re-arms itself at {hst_hm(at)} HST (in {words})"
+def _pot_rearm_day(now):
+    """1.8.5 (g4): the self re-arm logins of the 24 h before now (S pot_rearm_day), oldest first."""
+    v = S.get(POT_REARM_DAY)
+    v = v if isinstance(v, list) else []
+    return sorted(float(t) for t in v if isinstance(t, (int, float)) and not isinstance(t, bool) and
+                  0 <= now - float(t) < 86400)
+
+
+def _pot_rearm_free(now):
+    """1.8.5 (g4): the first time a self re-arm may log in under the day's cap: now, or while
+    POT_REARM_DAY_MAX self re-arm logins fall in the last 24 h, when the oldest of them leaves that day."""
+    day = _pot_rearm_day(now)
+    return day[-POT_REARM_DAY_MAX] + 86400 if len(day) >= POT_REARM_DAY_MAX else now
+
+
+def _pot_rearm_due(now, step):
+    """1.8.5 (g4): when a self re-arm at this step of the back-off logs in: its wait from now, never before the
+    day's cap allows it (_pot_rearm_free)."""
+    return max(now + _pot_rearm_mins(step) * 60, _pot_rearm_free(now))
+
+
+def _pot_rearm_words(s):
+    m = max(1, math.ceil(s / 60))
+    h, r = divmod(m, 60)
+    return f"{m} min" if not h else (f"{h} h" if not r else f"{h} h {r} min")
+
+
+def pot_rearm_note(at, now=None, why=""):
+    """1.8.5 (g4): the stop's note: when its self re-arm is due, or (Pause on) that it waits for Pause off. why: what
+    happened at its last self re-arm, said before it ('its FLICA login failed (TimeoutError); ')."""
+    now = time.time() if now is None else now
+    if FLAGS["pause"]:
+        return f"{POT_UNREC_NOTE}; {why}{POT_REARM_PAUSED}"
+    return f"{POT_UNREC_NOTE}; {why}it re-arms itself at {hst_hm(at)} HST (in {_pot_rearm_words(at - now)})"
+
+
+def pot_unrec_note_is(note):
+    """1.8.5 (g4): True for a note the unrecognised open time page's stop can carry: its own, its self re-arm's
+    login wait (login_deferred) or Pause's cancel of a Re-arm's login (pause_cancels_login). Any other stop's note
+    takes the self re-arm away (set_machine), and pot_rearm_tick never acts on one."""
+    n = str(note or "")
+    return n.startswith((POT_UNREC_NOTE, POT_SELF_REARM_NOTE)) or pause_cancel_note_says(n)
+
+
+def pot_rearm_drop(note):
+    """1.8.5 (g4): set_machine moving to a stop whose note is not this stop's (a stop of another kind: no FLICA
+    details at a start, a CAPTCHA page): a self re-arm still pending is dropped, so that stop stays permanent."""
+    step, at = _pot_rearm_rec()
+    if at is not None:
+        _pot_rearm_put(at=None)
+        log.info("open time page self re-arm dropped: a stop of another kind (%s)", log_safe(str(note or ""))[:80])
 
 
 def pot_unrec_stop(now=None):
@@ -15428,25 +15515,47 @@ def pot_unrec_stop(now=None):
     self re-arm due at the back-off's next step. Only the run's first stop alerts the pilot (portal, ntfy)."""
     now = time.time() if now is None else now
     step = _pot_rearm_rec()[0] + 1
-    mins = _pot_rearm_mins(step)
-    S["pot_rearm"] = {"step": step, "at": now + mins * 60}
+    at = _pot_rearm_due(now, step)
+    _pot_rearm_put(step=step, at=at, good=0, good_at=None)
     log.info("open time page not recognised %d times in a row: stopped; it re-arms itself in %d min (step %d)",
-             POT_UNREC_MAX, mins, step)
-    set_machine("stopped_unexpected", pot_rearm_note(now + mins * 60, mins), quiet=step > 1)
+             POT_UNREC_MAX, math.ceil((at - now) / 60), step)
+    set_machine("stopped_unexpected", pot_rearm_note(at, now), quiet=step > 1)
+
+
+def pot_unrec_seen():
+    """1.8.5 (g4): an unrecognised open time page: the run of recognised ones (pot_rearm_good) starts again."""
+    if "pot_rearm" in S:
+        _pot_rearm_put(good=0, good_at=None)
+
+
+def pot_rearm_good(now=None):
+    """1.8.5 (g4): a recognised open time page. The back-off starts again only after a run of them,
+    POT_REARM_GOOD_N in a row over at least POT_REARM_GOOD_S (an unrecognised one between starts that run again): a
+    page that comes back for one read between bad runs keeps it growing (and the re-stops quiet). True when it reset."""
+    if "pot_rearm" not in S:
+        return False
+    now = time.time() if now is None else now
+    rec = _pot_rearm_full()
+    good, since = rec["good"] + 1, rec["good_at"] if rec["good_at"] is not None else now
+    if good >= POT_REARM_GOOD_N and now - since >= POT_REARM_GOOD_S:
+        return pot_rearm_reset(f"{good} recognised open time pages in a row over {round((now - since) / 60)} min")
+    _pot_rearm_put(good=good, good_at=since)
+    return False
 
 
 def pot_rearm_reset(why, retime=False):
-    """1.8.5 (g4): the back-off starts again at its first step: a recognised open time page, a Re-arm press (its
-    login: main) or (retime) a FLICA credentials save, which also brings a self re-arm still pending to at most the
-    first step from now (the save restarts the Watcher; the stop and its time are kept). True when it reset one."""
+    """1.8.5 (g4): the back-off starts again at its first step: a run of recognised open time pages (pot_rearm_good),
+    a Re-arm press (its login: main) or (retime) a FLICA credentials save, which also brings a self re-arm still
+    pending to at most the first step from now (the save restarts the Watcher; the stop and its time are kept; the
+    day's cap, POT_REARM_DAY_MAX, still holds). True when it reset one."""
     if "pot_rearm" not in S:
         return False
     step, at = _pot_rearm_rec()
-    if retime and at is not None and S.get("machine") == "stopped_unexpected":
+    if retime and at is not None and S.get("machine") == "stopped_unexpected" and pot_unrec_note_is(S.get("note")):
         now = time.time()
-        at = min(at, now + POT_REARM_MIN[0] * 60)
-        S["pot_rearm"] = {"step": 1, "at": at}
-        set_machine(S["machine"], pot_rearm_note(at, max(1, math.ceil((at - now) / 60))))
+        at = max(min(at, now + POT_REARM_MIN[0] * 60), _pot_rearm_free(now))
+        _pot_rearm_put(step=1, at=at, good=0, good_at=None)
+        set_machine(S["machine"], pot_rearm_note(at, now))
         WAKE.set()  # the stopped loop's wait follows the new time
     else:
         S.pop("pot_rearm", None)
@@ -15455,28 +15564,57 @@ def pot_rearm_reset(why, retime=False):
     return True
 
 
+def _pot_rearm_pending(now):
+    """1.8.5 (g4): (step, at) of the unrecognised open time page's stop when it is the Watcher's stop now; None for
+    any other state or stop. A stop of this kind with no self re-arm pending (from before 1.8.5, or a restart in the
+    middle of its login) gets the back-off's step from now, and its note says when."""
+    if S.get("machine") != "stopped_unexpected" or not pot_unrec_note_is(S.get("note")):
+        return None
+    step, at = _pot_rearm_rec()
+    if at is None:
+        if not str(S.get("note") or "").startswith((POT_UNREC_NOTE, POT_SELF_REARM_NOTE)):
+            return None
+        step = max(step, 1)
+        at = _pot_rearm_due(now, step)
+        _pot_rearm_put(step=step, at=at)
+        log.info("open time page stop with no self re-arm: it re-arms itself in %d min", math.ceil((at - now) / 60))
+        set_machine(S["machine"], pot_rearm_note(at, now))
+    return step, at
+
+
+def pot_rearm_start(now=None):
+    """1.8.5 (g4): a start (main) that finds this stop: its note is said again with the time left (never
+    RESTART_NOTE: it needs no Re-arm press). False for any other stop."""
+    now = time.time() if now is None else now
+    p = _pot_rearm_pending(now)
+    if p is None:
+        return False
+    set_machine(S["machine"], pot_rearm_note(p[1], now))
+    return True
+
+
 def pot_rearm_tick(now=None):
     """1.8.5 (g4): the main loop while stopped. 0 when the self re-arm of an unrecognised open time page is due: FLAGS
-    rearm is set with POT_SELF_REARM_NOTE and Re-arm's own branch logs in. Else the seconds to wait (at most an hour,
-    as before). Only that stop has one: any other stop waits for Re-arm, as before. A stop of this kind with no self
-    re-arm pending (from before 1.8.5) gets the first step from now. Pause on holds it, and the note says so."""
+    rearm is set with POT_SELF_REARM_NOTE and Re-arm's own branch logs in (pot_rearm_login). Else the seconds to
+    wait (at most an hour, as before). Only that stop has one: any other stop waits for Re-arm, as before. Pause on
+    holds it, and the note says so at once."""
     now = time.time() if now is None else now
-    if S.get("machine") != "stopped_unexpected":
+    p = _pot_rearm_pending(now)
+    if p is None:
         return 3600
-    step, at = _pot_rearm_rec()
+    step, at = p
+    free = _pot_rearm_free(now)  # the day's cap, never passed
+    if free > at:
+        at = free
+        _pot_rearm_put(at=at)
+        set_machine(S["machine"], pot_rearm_note(at, now))
     note = str(S.get("note") or "")
-    if at is None:
-        if not note.startswith(POT_UNREC_NOTE):
-            return 3600
-        step = max(step, 1)
-        at = now + _pot_rearm_mins(step) * 60
-        S["pot_rearm"] = {"step": step, "at": at}
-        log.info("open time page stop with no self re-arm: it re-arms itself in %d min", _pot_rearm_mins(step))
-        set_machine(S["machine"], pot_rearm_note(at, _pot_rearm_mins(step)))
     if FLAGS["pause"]:
-        if now >= at and note != f"{POT_UNREC_NOTE}; {POT_REARM_PAUSED}":
-            set_machine(S["machine"], f"{POT_UNREC_NOTE}; {POT_REARM_PAUSED}")
+        if not note.endswith(POT_REARM_PAUSED):
+            set_machine(S["machine"], pot_rearm_note(at, now))
         return 3600  # Pause off wakes the loop (pause/set)
+    if not note.startswith(POT_UNREC_NOTE) or note.endswith(POT_REARM_PAUSED):  # Pause off: the time again
+        set_machine(S["machine"], pot_rearm_note(at, now))
     if now < at:
         return min(3600.0, at - now)
     with PAUSE_CANCEL_LOCK:  # Pause turned on meanwhile cancels it like a pressed Re-arm's (pause_cancels_login)
@@ -15487,18 +15625,39 @@ def pot_rearm_tick(now=None):
     return 0
 
 
-def pot_rearm_login_done():
-    """1.8.5 (g4): after the self re-arm's try_login. Its time is taken (the login ran: logged in, or a stop of its
-    own, which stays permanent), unless Pause gave that login up before FLICA was reached: then it is still due and
-    waits for Pause off."""
+def pot_rearm_login(fl, rearm):
+    """1.8.5 (g4): the self re-arm's FLICA login (Re-arm's branch, once rearm_claim took it). 1.8.5 (g4): its
+    time is taken and the login counted for the day before it starts, so a login cut short by a restart still counts
+    (a start finds no time pending and gives it the back-off's step again: never a login at once). Its outcomes
+    (try_login): logged in, the normal checks; a CAPTCHA/MFA/password page or FLICA refusing the details, a stop of its
+    own that stays permanent and alerts the pilot like any new stop; a login error (a load error, no login form: no
+    refusal by FLICA), back on the back-off at its next step (pot_rearm_retry); Pause on before FLICA was reached
+    (rearm_paused_at_login, login_given_up), still due once Pause is off, and not counted."""
+    now = time.time()
     step, at = _pot_rearm_rec()
-    if at is None:
-        return
-    if S.get("machine") == "stopped_unexpected" and pause_cancel_note_says(S.get("note")):
-        set_machine(S["machine"], f"{POT_UNREC_NOTE}; {POT_REARM_PAUSED}")
-        return
-    S["pot_rearm"] = {"step": step, "at": None}
+    day = _pot_rearm_day(now)
+    _pot_rearm_put(at=None)
+    S[POT_REARM_DAY] = day + [now]
     save_state(S)
+    try_login(fl, POT_SELF_REARM_NOTE, rearm=rearm, self_rearm=True)
+    if S.get("machine") == "stopped_unexpected" and pause_cancel_note_says(S.get("note")):
+        S[POT_REARM_DAY] = day
+        _pot_rearm_put(at=at if at is not None else now)
+        set_machine(S["machine"], pot_rearm_note(at if at is not None else now))
+
+
+def pot_rearm_retry(err):
+    """1.8.5 (g4): the self re-arm's login failed with a login error (fl.login_error: a load error or no login
+    form, no refusal by FLICA): no stopped_login_failed waiting for a Re-arm press, the stop goes back on its back-off
+    at the next step, quietly (its first stop alerted the pilot). try_login calls it in that case."""
+    now = time.time()
+    step = _pot_rearm_rec()[0] + 1
+    at = _pot_rearm_due(now, step)
+    _pot_rearm_put(step=step, at=at)
+    why = f"its FLICA login failed ({log_safe(str(err))[:40]}); "
+    log.info("re-arm by itself: the FLICA login failed (%s); it re-arms itself in %d min (step %d)",
+             log_safe(str(err))[:40], math.ceil((at - now) / 60), step)
+    set_machine("stopped_unexpected", pot_rearm_note(at, now, why=why))
 
 
 def check(fl):
@@ -15571,12 +15730,13 @@ def check(fl):
             S["parse_fail"] = S.get("parse_fail", 0) + 1
             save_state(S)
             pot_unrec_log(month, html, S["parse_fail"])  # 1.8.5 (g4): its title only, never its body
+            pot_unrec_seen()  # 1.8.5 (g4): the run of recognised pages starts again
             if S["parse_fail"] >= POT_UNREC_MAX:
                 pot_unrec_stop()  # 1.8.5 (g4): stopped as before, with a self re-arm on a back-off
                 return "stop"
             return "retry"
         S["parse_fail"] = 0
-        pot_rearm_reset("a recognised open time page")  # 1.8.5 (g4): the self re-arm's back-off starts again
+        pot_rearm_good()  # 1.8.5 (g4): the back-off starts again after a run of recognised pages
         fp = header_fingerprint(html)
         if fp:
             old = S["fingerprints"].get(month)
@@ -16767,6 +16927,8 @@ def main():
                 FLAGS["rearm"] = True  # Re-arm's path: still at most one login every LOGIN_MIN_GAP_S
                 FLAGS["rearm_note"] = FLICA_AGAIN_NOTE  # its note while it waits for the floor
                 set_machine(S["machine"], FLICA_AGAIN_NOTE)
+            elif pot_rearm_start():  # 1.8.5 (g4): a stop that re-arms itself: its note says when, no Re-arm
+                pass
             else:
                 note = S.get("note", "")
                 # said once; 1.7.5 review: Pause's cancel note already says to press Re-arm
@@ -16887,13 +17049,11 @@ def main():
                     if S.pop("fingerprint_pending", None):
                         S["fingerprints"] = {}  # Re-arm after a layout park accepts the new layout
                         log.info("re-arm: pot header fingerprints cleared, re-learned on next check")
-                    by_itself = note == POT_SELF_REARM_NOTE  # 1.8.5 (g4): an unrecognised pot page's self re-arm
-                    if not by_itself:  # 1.8.5 (g4): a press (or a save's one more try) starts the back-off again
-                        pot_rearm_reset("Re-arm")
-                    # 1.7.5 review: its last look at Pause, after the time's save
-                    try_login(fl, POT_SELF_REARM_NOTE if by_itself else "re-arm", rearm=note)
-                    if by_itself:
-                        pot_rearm_login_done()
+                    if note == POT_SELF_REARM_NOTE:  # 1.8.5 (g4): an unrecognised pot page's self re-arm
+                        pot_rearm_login(fl, note)
+                        continue
+                    pot_rearm_reset("Re-arm")  # 1.8.5 (g4): a press (or a save's one more try) starts it again
+                    try_login(fl, "re-arm", rearm=note)  # 1.7.5 review: its last look at Pause, after the time's save
                     continue
                 FLAGS["rearm"] = False
             if st.startswith("stopped"):
