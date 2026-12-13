@@ -1874,10 +1874,10 @@ GATE_CHECK_TOKENS = 3  # a check starts once this many loads fit the budget (it 
 
 def check_tokens():
     """1.6.2 review: the loads the next check needs whatever happens (its open time pages, or the discovery's main menu
-    and mobile pot; the schedule read when due; one more): it starts only once they fit, so it never waits inside."""
+    and mobile pot; the schedule read when due; one more): it starts only once they fit, so it never waits inside.
+    1.8.5 (g6): the close-in folders it reads (close_in_n: the next period's too on a bid period's last day)."""
     n = len(S.get("pot_urls") or {}) or 2
-    if (S.get("close_in") or {}).get("bcid"):
-        n += 1
+    n += close_in_n()
     try:
         # 1.8.2: a stale mark that forces a read (review: only one that would, never one already forced or waiting)
         if schedule_due(FLAGS.get("full") or sched_stale_force(dry=True)):
@@ -2030,17 +2030,31 @@ OPT_WAIT_LOG_S = 1800  # a read that waits for room in a pilot's budget says so 
 OPT_WAIT_LOGGED = {}
 
 
+def close_in_n():
+    """1.8.5 (g6): the close-in folders a check reads: today's bid period's once its BCID is known and, on a bid
+    period's last day (HST), the next period's once its BCID is known (close_in_next_pick; Ryan's yes of Dec 13, 2026:
+    one more FLICA load a check, that day only). Counted wherever the close-in folder is (pot_pages, close_in_h,
+    check_tokens, opt_cap, host_pace_s), so a pilot's pace keeps his 100 loads an hour with it. No FLICA load."""
+    n = 1 if (S.get("close_in") or {}).get("bcid") else 0
+    try:
+        nb = close_in_next_pick()[0]
+    except Exception:  # noqa: BLE001 (close_in_check's read of it would fail the same way: nothing is read)
+        nb = None
+    return n + (1 if nb else 0)
+
+
 def close_in_h():
     """1.6.2 review: the close-in folder's FLICA loads an hour that a hunt costs whatever its pace: hunting reads it at
     most every CLOSE_IN_READ_S (FW-0035, about 12 an hour), not on every check. 0 when its BCID is not known, and in
-    normal mode (every check reads it then: pot_pages counts it)."""
-    return 3600.0 / CLOSE_IN_READ_S if FLAGS.get("hunt") and (S.get("close_in") or {}).get("bcid") else 0.0
+    normal mode (every check reads it then: pot_pages counts it). 1.8.5 (g6): each folder read (close_in_n): 24 an hour
+    on a bid period's last day once the next period's folder is known."""
+    return 3600.0 / CLOSE_IN_READ_S * close_in_n() if FLAGS.get("hunt") else 0.0
 
 
 def pot_pages():
     """The open time pages every check loads: the pot months (2 until they are found) and, in normal mode, the close-in
-    folder (hunting, it is an hourly cost instead: close_in_h)."""
-    ci = 1 if (S.get("close_in") or {}).get("bcid") and not FLAGS.get("hunt") else 0
+    folder (hunting, it is an hourly cost instead: close_in_h). 1.8.5 (g6): each close-in folder read (close_in_n)."""
+    ci = close_in_n() if not FLAGS.get("hunt") else 0
     return (len(S.get("pot_urls") or {}) or 2) + ci
 
 
@@ -2096,7 +2110,10 @@ def host_pace_s():
     the close-in folder (2 pages a check) 21.9 s, under every normal setting. 0 on a pilot (budget_pace_s is his)."""
     if GATE.budget:
         return 0.0
-    room = host_share_h() - 4 * SCHED_TRIES_PER_READ - GATE_CHECK_TOKENS - ADMIN_OPT_RESERVE_H
+    # 1.8.5 (g6): ADMIN_OPT_RESERVE_H counts one close-in folder's reads while hunting (12); the next period's on a
+    # bid period's last day (close_in_h: 24) is counted on top, never taken from his other reads' room
+    extra = max(0.0, close_in_h() - 3600.0 / CLOSE_IN_READ_S)
+    room = host_share_h() - 4 * SCHED_TRIES_PER_READ - GATE_CHECK_TOKENS - ADMIN_OPT_RESERVE_H - extra
     return pot_pages() * 3600.0 / max(1.0, room)
 
 
@@ -2201,7 +2218,7 @@ def opt_cap():
     if not GATE.budget:
         return None
     every = check_every_s()
-    pot = pot_pages() * 3600.0 / every + min(close_in_h(), 3600.0 / every)
+    pot = pot_pages() * 3600.0 / every + min(close_in_h(), close_in_n() * 3600.0 / every)  # 1.8.5 (g6): each folder
     return max(0, GATE.budget - int(round(pot)) - 2 * SCHED_TRIES_PER_READ - GATE_CHECK_TOKENS)
 
 
@@ -6715,16 +6732,17 @@ DETAIL_FIELDS = ("captain", "report", "blk", "tafb", "soft", "turn", "route", "o
 DETAIL_MAX_PER_CHECK = 8
 
 
-def pot_details(fl, pot, full=False):
+def pot_details(fl, pot, full=False, loads=True):
     """Captain, check-in, block, TAFB and soft time on EVERY pot row (not only new ones), so the
     dashboard table can show them. One read-only detail GET per pairing, cached until the pairing
     leaves the pot; at most 8 new ones per check, 1.5-3.5 s apart. Fit is re-tagged every check
-    because the schedule can change."""
+    because the schedule can change. 1.8.5 (g6): loads False (the next period's close-in folder on its eve): the
+    details on hand only, no FLICA load."""
     cache = S.setdefault("details", {})
     fetched, left_out = 0, False
     for k, row in pot.items():
         stale = k in cache and ("crew" not in cache[k] or "duties" not in cache[k])  # cached before 0.4.0 / FW-0039: re-read once
-        if ((k not in cache or stale or full) and fetched < (FULL_MAX if full else DETAIL_MAX_PER_CHECK)
+        if (loads and (k not in cache or stale or full) and fetched < (FULL_MAX if full else DETAIL_MAX_PER_CHECK)
                 and BRK.allow("pairing") and not left_out):  # 1.6.2: while pairing pages are stopped no empty detail is cached
             if fetched:
                 time.sleep(random.uniform(1.5, 3.5))
@@ -8389,6 +8407,12 @@ CLOSE_IN_RECHECK_S = 86400  # once a day once it is (a new bid period can bring 
 CLOSE_IN_BAD_MAX = 3  # reads that are not its open time page before its BCID is dropped
 CLOSE_IN_READ_S = 300  # FW-0035: hunting, the close-in page is read at most every 5 min (about 12 loads an hour; every check otherwise)
 CLOSE_IN_LAST = {"bcid": None, "at": 0.0, "rows": {}}  # its last good read in this process (the rows between reads)
+# 1.8.5 (g6): the next bid period's close-in folder on a bid period's last day (HST; audit R4A-3, Ryan's yes of Dec 13,
+# 2026: one more FLICA page load a check, that day only). S close_in_next {period, bcid, how, verified, verified_at,
+# bad, baseline, rest}; its last good read in this process; the keys of its rows this check (close_in_check).
+CLOSE_IN_NEXT_REST_S = 3600  # 1.8.5 (g6): a next folder that read CLOSE_IN_BAD_MAX times as no open time page rests
+CLOSE_IN_NEXT_LAST = {"bcid": None, "at": 0.0, "rows": {}}
+CLOSE_IN_EVE = {"keys": set()}
 SESSION_LOST_TXT = "initializesessiondata() failed"  # 1.7.6 (t1301): FLICA's page when the session is gone
 STOP_KINDS = ("killed", "expired", "blocked")  # pages that end the pass (classify())
 
@@ -8401,14 +8425,58 @@ def _regular_bcids():
     return {x for x in (bcid(u) for u in (S.get("pot_urls") or {}).values()) if x}
 
 
+def _close_in_suffix(month):
+    """1.8.5 (g6): the BCID last part of a bid month's folders ('153' for December 2026): its pot page's watched BCID,
+    else its pick (learned, a menu's, or derived). No FLICA load."""
+    b = bcid((S.get("pot_urls") or {}).get(month) or "") or pot_pick(month)[0]
+    return b.split(".")[-1] if b else ""
+
+
 def _close_in_periods():
     """1.8.2 (POT-11, R4A-1): the bid period the close-in folder is of, as BCID last parts ({'152'}): today's
     (this_month_key: Dec 1 is still November's), whatever the Pot month select, since trips under 16 h to report are of
     today's bid period (on Next month the pot read is December's, yet the close-in trips are November's). From this
     month's pot BCID: its watched page's, else its pick. The state on hand only: no FLICA load."""
+    suf = _close_in_suffix(this_month_key())
+    return {suf} if suf else set()
+
+
+def close_in_eve():
+    """1.8.5 (g6): (today's bid month, the next one) on a bid period's last day (HST; bid_bounds: Dec 1 is November's,
+    Dec 31 December's), else None. No FLICA load."""
     this = this_month_key()
-    b = bcid((S.get("pot_urls") or {}).get(this) or "") or pot_pick(this)[0]
-    return {b.split(".")[-1]} if b else set()
+    try:
+        last = str(bid_bounds(this)[1])[:10]
+    except Exception:  # noqa: BLE001 (no edge known: no extra read)
+        return None
+    return (this, month_add(this, 1)) if local_now().date().isoformat() == last else None
+
+
+def close_in_next_pick():
+    """1.8.5 (g6): (BCID, how) of the next bid period's close-in folder on a bid period's last day (close_in_eve), else
+    (None, ''). Learned (its page already read as an open time page of the pilot's category, S close_in_next), named
+    by a menu or pot page read anyway for that period (S close_in_named, close_in_scan), or derived +1 from today's
+    trusted folder (008.153 -> 008.154), like the pot's BCIDs. Never a regular pot's, the next month's pot pick or
+    today's close-in folder; a BCID resting after CLOSE_IN_BAD_MAX bad reads is skipped. No FLICA load."""
+    edge = close_in_eve()
+    if not edge:
+        return None, ""
+    this, nxt = edge
+    st = S.get("close_in_next") if isinstance(S.get("close_in_next"), dict) else {}
+    st = st if st.get("period") == nxt else {}
+    rest = st.get("rest") if isinstance(st.get("rest"), dict) else {}
+    taken = _regular_bcids() | {pot_pick(nxt)[0], (S.get("close_in") or {}).get("bcid")}
+    named = (S.get("close_in_named") or {}).get(_close_in_suffix(nxt))
+    ci, derived = str(S.get("close_in_bcid") or ""), None
+    trusted = (S.get("close_in") or {}).get("verified") and re.fullmatch(r"\d{3}\.\d{1,4}", ci)
+    if trusted and ci.split(".")[-1] in _close_in_periods():  # today's folder, of today's bid period
+        pre, suf = ci.split(".")
+        derived = f"{pre}.{int(suf) + 1:0{len(suf)}d}"
+    now = time.time()
+    for b, how in ((st.get("bcid") if st.get("verified") else None, "learned"), (named, "menu"), (derived, "derived")):
+        if b and b not in taken and not (_num(rest.get(b)) and now < rest[b]):
+            return b, how
+    return None, ""
 
 
 def close_in_scan(html, via):
@@ -8421,6 +8489,13 @@ def close_in_scan(html, via):
         ci = S.get("close_in") or {}
         ex = reg | {f"001.{b.split('.')[-1]}" for b in reg} | set(ci.get("rejected") or [])  # 001.n: Tradeboard
         found = close_in_folders(html, ex)
+        named = S.get("close_in_named") if isinstance(S.get("close_in_named"), dict) else {}
+        S["close_in_named"], seen = named, {}  # 1.8.5 (g6): each period's folder named, for its eve's read
+        for f in found:
+            seen.setdefault(f["bcid"].split(".")[-1], f["bcid"])  # this page's first one of a period
+        named.update(seen)
+        for k in sorted(named, key=lambda x: int(x) if str(x).isdigit() else 0)[:-6]:
+            named.pop(k, None)  # the last 6 bid periods' names only
         per = _close_in_periods()  # 1.8.2 (R4A-1): today's bid period, never the watched pots' (Next month)
         b = pick_close_in(found, per)
     except Exception as e:
@@ -8521,18 +8596,114 @@ def close_in_menu_read(fl):
     return None, stop
 
 
-def _close_in_cached(regular):
+def _close_in_cached(regular, last=None, b=None):
     """The close-in rows of the last good read of the folder now trusted, less any trip a regular pot has now. 1.7.17
     review: their smart fields (comm, so the sensors' cm tag) are judged again from smart.json on hand (smart_fields,
     as pot_details does for the regular rows every check; no FLICA page load), so an edit or removal of the file
-    reaches them between reads and after a failed read, never a tag kept without timetables."""
-    b = (S.get("close_in") or {}).get("bcid")
-    if not b or CLOSE_IN_LAST["bcid"] != b:
+    reaches them between reads and after a failed read, never a tag kept without timetables. 1.8.5 (g6): the next
+    period's folder on its eve the same way (last CLOSE_IN_NEXT_LAST, b its BCID)."""
+    last = CLOSE_IN_LAST if last is None else last
+    if last is CLOSE_IN_LAST:
+        b = (S.get("close_in") or {}).get("bcid")
+    if not b or last["bcid"] != b:
         return {}
-    rows = {k: r for k, r in CLOSE_IN_LAST["rows"].items() if k not in regular}
+    rows = {k: r for k, r in last["rows"].items() if k not in regular}
     for r in rows.values():
         smart_fields(r)  # never raises: '' fields without smart.json
     return rows
+
+
+def _close_in_page_ok(html):
+    """(its open time page reads as one of the pilot's category (OPTS category_check), its text)."""
+    text = visible_text(html)
+    cat = [c.lower() for c in (OPTS.get("category_check") or "").split()]
+    return is_pot_page(html) and all(c in text for c in cat), text
+
+
+def _close_in_next_state():
+    st = S.get("close_in_next")
+    return st if isinstance(st, dict) else {}
+
+
+def _close_in_eve_keys():
+    """1.8.5 (g6): the keys of the next period's folder's last good read on its eve (never stamped gone by a read of
+    today's folder: both file their finds under CLOSE_IN_KEY), else none."""
+    st = _close_in_next_state()
+    return set(st.get("baseline") or ()) if st.get("period") == month_add(this_month_key(), 1) else set()
+
+
+def _close_in_rows(fl, b, html, st, regular, full=False, moved_from=(), eve=False, keep=()):
+    """FW-0034: the rows of a close-in folder's page that read as its open time page (st its record: S close_in, or
+    1.8.5 (g6) S close_in_next on its eve). Its pairings not in a regular pot join the pot rows (src 'C', folder
+    'close-in'), with details, the FAR column and finds; a new one fires event/new_pairing like a pot find (none on
+    the folder's first read: st baseline). 1.8.5 (g6) eve: no FLICA load beyond its page (Ryan's yes of Dec 13, 2026 is
+    for that one page a check): its rows take the pairing details on hand (pot_details loads=False, no enrich), and a
+    trip that leaves it is stamped gone with no pickup check; from its period's first day it is today's folder, read
+    as before. keep: the other folder's keys, never stamped gone by this read."""
+    pot = parse_pot(html)
+    rows = {k: dict(r, src="C", folder="close-in") for k, r in pot.items() if k not in regular}
+    cache = S.get("details") or {}
+    if not eve and (full or any(k not in cache or "duties" not in cache[k] for k in rows)):
+        time.sleep(random.uniform(1.5, 3.5))  # pot_details paces its own reads after the first
+    pot_details(fl, rows, full, loads=not eve)
+    pend = S.setdefault("pickup_pending", {})
+    moved = {k for k in rows if k in set(moved_from or ()) or k in pend}
+    if moved:  # the regular pot gave the trip up to this folder (at 16 h to report): the same find, not a new one
+        log.info("close-in %s: %s moved here from the regular pot (no new alert)", b, ", ".join(sorted(moved)))
+        DB.move_finds(moved, CLOSE_IN_KEY)
+    for k in rows:
+        pend.pop(k, None)  # open in this folder: neither picked up nor hidden by scheduling
+    base, new_keys = st.get("baseline"), set()
+    if base is None:
+        log.info("close-in baseline %s: %d pairings (no alert)%s", b, len(pot), " (its eve)" if eve else "")
+    else:
+        new_keys = {k for k in rows if k not in base and k not in moved}
+        for k in sorted(new_keys):
+            ev = {**rows[k], "month": CLOSE_IN_KEY, "seen": now_iso()}
+            if not eve and not ev.get("detail_url"):  # details not read yet (pot_details' per-check cap)
+                time.sleep(random.uniform(1.5, 3.5))
+                enrich(fl, ev)
+            log.info("NEW close-in pairing %s", ev)
+            pot_alert(ev, "close-in pairing")  # 1.8.4: the open days filter
+            pub("last_new", ev)
+            run_rules(CLOSE_IN_KEY, k, rows[k])
+        for k in () if eve else set(base) - set(pot) - set(regular):  # 1.8.2 (review R3): gone by this good read
+            pend.setdefault(k, {"tries": 0, "next": time.time() + PICKUP_FIRST_S, "from": CLOSE_IN_KEY})
+    DB.record_pot(CLOSE_IN_KEY, {k: rows.get(k) or regular[k] for k in pot}, new_keys, keep=keep)
+    st["baseline"] = sorted(pot)
+    return rows
+
+
+def _close_in_roll():
+    """1.8.5 (g6): at the next bid period's first day, its folder read on its eve (S close_in_next, verified) becomes
+    the close-in folder with its baseline and last rows, so a trip that came after the eve's last read alerts at the
+    first check (R4A-3) and no menu read is needed to find it. A record of another period is dropped. No FLICA load."""
+    st = S.get("close_in_next")
+    if st is None:
+        return
+    this = this_month_key()
+    if isinstance(st, dict) and st.get("period") == month_add(this, 1):
+        return  # its eve
+    S.pop("close_in_next", None)
+    eve = CLOSE_IN_NEXT_LAST.copy()
+    CLOSE_IN_NEXT_LAST.update(bcid=None, at=0.0, rows={})
+    if not (isinstance(st, dict) and st.get("period") == this and st.get("verified") and st.get("bcid")):
+        return
+    b, ci = st["bcid"], S.setdefault("close_in", {})
+    if ci.get("bcid") == b:
+        return
+    log.info("close-in folder of %s: %s, read on its eve, takes over from %s (its baseline: %s pairings)",
+             month_name(this), b, ci.get("bcid") or "none", len(st.get("baseline") or ()))
+    for k in ("verified_at", "bad", "via", "found_at", "baseline"):
+        ci.pop(k, None)
+    ci.update(bcid=b, verified=True, verified_at=st.get("verified_at") or now_iso(), via="eve read", found_at=now_iso())
+    if st.get("baseline") is not None:
+        ci["baseline"] = list(st["baseline"])
+    S["close_in_bcid"] = b
+    if eve["bcid"] == b:
+        CLOSE_IN_LAST.update(bcid=b, at=eve["at"], rows=eve["rows"])
+    else:
+        CLOSE_IN_LAST.update(bcid=None, at=0.0, rows={})
 
 
 def close_in_check(fl, pot_all, full=False, moved_from=()):
@@ -8549,9 +8720,23 @@ def close_in_check(fl, pot_all, full=False, moved_from=()):
     or a trip waiting for its pickup check because it left one) is not new: no second push, its find keeps its
     first_seen and now belongs to the close-in folder, and it is no pickup to check. Returns (rows {key: row}, kind):
     kind is 'ok', or 'killed' / 'expired' / 'blocked' when a page read here said so (check() then ends the pass as
-    the pot loop does)."""
-    ci = S.setdefault("close_in", {})
+    the pot loop does). 1.8.5 (g6, R4A-3): on a bid period's last day (HST) the next period's folder is read too
+    (close_in_next_check), its rows joining these (their keys in CLOSE_IN_EVE); at that period's first day it becomes
+    the close-in folder (_close_in_roll)."""
     regular = {k: r for p in pot_all.values() for k, r in p.items()}
+    CLOSE_IN_EVE["keys"] = set()
+    _close_in_roll()
+    rows, kind = _close_in_today(fl, regular, full, moved_from)
+    if kind in STOP_KINDS + ("captcha",):
+        return rows, kind
+    nrows, nkind = close_in_next_check(fl, regular, full, moved_from)
+    CLOSE_IN_EVE["keys"] = set(nrows) - set(rows)
+    return {**nrows, **rows}, nkind if nkind in STOP_KINDS + ("captcha",) else kind
+
+
+def _close_in_today(fl, regular, full=False, moved_from=()):
+    """close_in_check's read of today's bid period's folder (S close_in): (rows, kind)."""
+    ci = S.setdefault("close_in", {})
     if not ci.get("bcid") or ci.get("verified"):
         _, kind = close_in_menu_read(fl)
         if kind in STOP_KINDS:
@@ -8576,9 +8761,8 @@ def close_in_check(fl, pot_all, full=False, moved_from=()):
     if kind != "ok":
         log.info("close-in %s: %s, skipped", b, kind)
         return _close_in_cached(regular), kind if kind in STOP_KINDS + ("captcha",) else "ok"
-    text = visible_text(html)
-    cat = [c.lower() for c in (OPTS.get("category_check") or "").split()]
-    if not (is_pot_page(html) and all(c in text for c in cat)):
+    ok, text = _close_in_page_ok(html)
+    if not ok:
         ci["bad"] = ci.get("bad", 0) + 1
         log.info("close-in %s: not an open time page of %s (%d of %d): %s", b, OPTS.get("category_check"), ci["bad"],
                  CLOSE_IN_BAD_MAX, page_log(text[:160]))
@@ -8601,38 +8785,76 @@ def close_in_check(fl, pot_all, full=False, moved_from=()):
         except Exception:
             pass
     S["close_in_bcid"] = b
-    pot = parse_pot(html)
-    rows = {k: dict(r, src="C", folder="close-in") for k, r in pot.items() if k not in regular}
-    cache = S.get("details") or {}
-    if full or any(k not in cache or "duties" not in cache[k] for k in rows):
-        time.sleep(random.uniform(1.5, 3.5))  # pot_details paces its own reads after the first
-    pot_details(fl, rows, full)
-    pend = S.setdefault("pickup_pending", {})
-    moved = {k for k in rows if k in set(moved_from or ()) or k in pend}
-    if moved:  # the regular pot gave the trip up to this folder (at 16 h to report): the same find, not a new one
-        log.info("close-in %s: %s moved here from the regular pot (no new alert)", b, ", ".join(sorted(moved)))
-        DB.move_finds(moved, CLOSE_IN_KEY)
-    for k in rows:
-        pend.pop(k, None)  # open in this folder: neither picked up nor hidden by scheduling
-    base, new_keys = ci.get("baseline"), set()
-    if base is None:
-        log.info("close-in baseline %s: %d pairings (no alert)", b, len(pot))
-    else:
-        new_keys = {k for k in rows if k not in base and k not in moved}
-        for k in sorted(new_keys):
-            ev = {**rows[k], "month": CLOSE_IN_KEY, "seen": now_iso()}
-            if not ev.get("detail_url"):  # details not read yet (pot_details' per-check cap)
-                time.sleep(random.uniform(1.5, 3.5))
-                enrich(fl, ev)
-            log.info("NEW close-in pairing %s", ev)
-            pot_alert(ev, "close-in pairing")  # 1.8.4: the open days filter
-            pub("last_new", ev)
-            run_rules(CLOSE_IN_KEY, k, rows[k])
-        for k in set(base) - set(pot) - set(regular):  # 1.8.2 (review R3): judged gone by this folder's good read
-            pend.setdefault(k, {"tries": 0, "next": time.time() + PICKUP_FIRST_S, "from": CLOSE_IN_KEY})
-    DB.record_pot(CLOSE_IN_KEY, {k: rows.get(k) or regular[k] for k in pot}, new_keys)
-    ci["baseline"] = sorted(pot)
+    rows = _close_in_rows(fl, b, html, ci, regular, full, moved_from, keep=_close_in_eve_keys())
     CLOSE_IN_LAST.update(bcid=b, at=time.time(), rows={k: dict(r) for k, r in rows.items()})
+    return rows, "ok"
+
+
+def close_in_next_check(fl, regular, full=False, moved_from=()):
+    """1.8.5 (g6, audit R4A-3; Ryan's yes of Dec 13, 2026: one more FLICA page load a check, only on a bid period's last
+    day, HST): the next bid period's close-in folder on its eve (close_in_next_pick: learned, named by a menu, or
+    derived +1), read only like today's: one GET of its open time page a check (both safe_get guards, paced 1.5 to
+    3.5 s; hunting, at most every CLOSE_IN_READ_S like today's), the same parsing, finds and alerts, and its own first
+    read is its baseline (no alert flood). Trusted (S close_in_next verified: drafts of its bid month name it) once its
+    page reads as an open time page of the pilot's category; CLOSE_IN_BAD_MAX reads that do not (not open yet) rest
+    the BCID CLOSE_IN_NEXT_REST_S, and today's folder is never touched. Nothing else is loaded for it (_close_in_rows
+    eve). Any other day: nothing. Returns (rows, kind) like close_in_check."""
+    b, how = close_in_next_pick()
+    if not b:
+        return {}, "ok"
+    nxt = month_add(this_month_key(), 1)
+    st = _close_in_next_state()
+    if st.get("period") != nxt or st.get("bcid") != b:
+        rest = st.get("rest") if st.get("period") == nxt and isinstance(st.get("rest"), dict) else {}
+        log.info("close-in folder of %s (on its eve): BCID %s (%s); its open time page is read too, GET only",
+                 month_name(nxt), b, how)
+        st = {"period": nxt, "bcid": b, "rest": rest}  # a new folder: its own baseline, no alert flood
+        CLOSE_IN_NEXT_LAST.update(bcid=None, at=0.0, rows={})
+    st["how"] = how
+    S["close_in_next"] = st
+    if (FLAGS.get("hunt") and not full and CLOSE_IN_NEXT_LAST["bcid"] == b and CLOSE_IN_NEXT_LAST["at"]
+            and time.time() - CLOSE_IN_NEXT_LAST["at"] < CLOSE_IN_READ_S):
+        return _close_in_cached(regular, CLOSE_IN_NEXT_LAST, b), "ok"
+    url = close_in_url(b)
+    if not (SUB.safe_get(url) and SM.safe_get(url)):
+        log.info("close-in %s (its eve): url refused by safe_get", b)
+        return {}, "ok"
+    time.sleep(random.uniform(1.5, 3.5))
+    try:
+        html = fl.fetch(url)
+    except Exception as e:
+        log.info("close-in %s (its eve) error: %s", b, e)
+        return _close_in_cached(regular, CLOSE_IN_NEXT_LAST, b), "ok"
+    kind = classify(html)
+    if kind != "ok":
+        log.info("close-in %s (its eve): %s, skipped", b, kind)
+        return _close_in_cached(regular, CLOSE_IN_NEXT_LAST, b), kind if kind in STOP_KINDS + ("captcha",) else "ok"
+    ok, text = _close_in_page_ok(html)
+    if not ok:
+        st["bad"] = st.get("bad", 0) + 1
+        log.info("close-in %s (its eve): not an open time page of %s (%d of %d): %s", b, OPTS.get("category_check"),
+                 st["bad"], CLOSE_IN_BAD_MAX, page_log(text[:160]))
+        if st["bad"] >= CLOSE_IN_BAD_MAX:
+            now = time.time()
+            rest = st.get("rest") if isinstance(st.get("rest"), dict) else {}
+            st["rest"] = {**{k: v for k, v in rest.items() if _num(v) and v > now}, b: now + CLOSE_IN_NEXT_REST_S}
+            st["bad"] = 0
+            log.info("close-in %s (its eve): read again in %d min", b, CLOSE_IN_NEXT_REST_S // 60)
+            CLOSE_IN_NEXT_LAST.update(bcid=None, at=0.0, rows={})
+            return {}, "ok"
+        return _close_in_cached(regular, CLOSE_IN_NEXT_LAST, b), "ok"
+    st["bad"] = 0
+    if not st.get("verified"):
+        st.update(verified=True, verified_at=now_iso())
+        log.info("close-in folder %s of %s verified on its eve (%s): its open time page reads; text: %s", b,
+                 month_name(nxt), how, page_log(text[:300]))
+        try:  # a private copy for parser checks (/share, never git)
+            cap_write(f"pot_closein_{b.split('.')[-1]}.html", html)
+        except Exception:
+            pass
+    rows = _close_in_rows(fl, b, html, st, regular, full, moved_from, eve=True,
+                          keep=(S.get("close_in") or {}).get("baseline") or ())
+    CLOSE_IN_NEXT_LAST.update(bcid=b, at=time.time(), rows={k: dict(r) for k, r in rows.items()})
     return rows, "ok"
 
 
@@ -13614,9 +13836,13 @@ def draft_close_in(month):
     """1.8.2 (R4A-2): the close-in folder (BCID) a draft of a trip of bid month `month` names: the one trusted (S
     close_in_bcid) only when it is that bid period's (its last part is that of the month's pot folder, draft_bcid), else
     None, never another month's: on Dec 1 the folder read is November's, so a December trip reporting Dec 2 inside 16 h
-    names none (the draft says December's is not read)."""
-    ci, b = S.get("close_in_bcid"), draft_bcid(month)
-    return ci if ci and b and ci.split(".")[-1] == b.split(".")[-1] else None
+    names none (the draft says December's is not read). 1.8.5 (g6): on a bid period's last day the next period's
+    folder is read too: once trusted (S close_in_next verified) a draft of its bid month names it."""
+    b, st = draft_bcid(month), _close_in_next_state()
+    for ci in (S.get("close_in_bcid"), st.get("bcid") if st.get("verified") and st.get("period") == month else None):
+        if ci and b and ci.split(".")[-1] == b.split(".")[-1]:
+            return ci
+    return None
 
 
 def _draft_month(rec, month):
@@ -14965,9 +15191,11 @@ def pot_bcid_now():
 
 
 def pot_close_in_bcids():
-    """FW-0034: the close-in folder's BCIDs (known, trusted or once rejected): never a month's pot."""
+    """FW-0034: the close-in folder's BCIDs (known, trusted or once rejected): never a month's pot. 1.8.5 (g6): the next
+    period's folder read on its eve too."""
     ci = S.get("close_in") or {}
-    return {b for b in [ci.get("bcid"), S.get("close_in_bcid"), *(ci.get("rejected") or [])] if b}
+    nb = _close_in_next_state().get("bcid")
+    return {b for b in [ci.get("bcid"), S.get("close_in_bcid"), nb, *(ci.get("rejected") or [])] if b}
 
 
 def pot_cand(month, b, how, via):
@@ -15528,7 +15756,11 @@ def check(fl):
     POT_READ["months"] = {m for m in read_now if MONTH_KEY_RE.match(str(m))}  # before the publish: a try read now
     POT_JUDGE.update(read=POT_READ["months"] - set(cached), live={k for p in pot_all.values() for k in p})
     try:  # 1.8.2 (S3 b): his own trip of another month in the pot reads that month early (never stops the check)
-        pot_own_trigger(pot_all, read_now | {CLOSE_IN_KEY})
+        # 1.8.5 (g6): not from the next period's close-in folder on its eve (a schedule read is a load Ryan's yes of
+        # Dec 13 does not cover); from that period's first day its folder is today's and its trips count
+        eve = CLOSE_IN_EVE["keys"]
+        own = {m: {k: r for k, r in p.items() if m != CLOSE_IN_KEY or k not in eve} for m, p in pot_all.items()}
+        pot_own_trigger(own, read_now | {CLOSE_IN_KEY})
     except Exception as e:  # noqa: BLE001
         log.info("schedule pot trigger skipped: %s", e)
     HEALTH["pot"] = pot_note() if S.get("pot_plan") else ""  # 1.8.2: a refused page, this month's pot not found
