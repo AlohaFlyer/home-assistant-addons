@@ -322,9 +322,10 @@ def _next_read(W, F, limit=3600):
 def test_r4_the_stamp_moving_with_nothing_changed_reads_december_early_and_sends_nothing(mk, monkeypatch, caplog,
                                                                                          mobile):
     """Dec 1 (November current, December a later month): FLICA's whole-schedule stamp moves and no month changed.
-    December was read at the read before and October is late, so that read's spare load was October's: the stamp's
-    mark gives it to December (read early), October is read at the next read, and no schedule_changed event, move or
-    push goes out (then or in the 4 h after); one stamp change is one early read."""
+    December was read at the read before and October is late, so that read's spare load is October's (1.8.5 (g2): a
+    late month goes before the stamp's mark, so a stamp that keeps moving never starves the closed month); December
+    keeps its mark and is read at the next read, and no schedule_changed event, move or push goes out (then or in the
+    4 h after); one stamp change is one early read."""
     W, F, st = _edge(mk, monkeypatch, at(2026, 12, 1, 8, 0), mobile, OWN)
     _until(W, F, at(2026, 12, 1, 12, 0))
     assert {"2026-10", "2026-11", "2026-12"} <= set(W.S["schedule"]) and _quiet(W)
@@ -334,10 +335,12 @@ def test_r4_the_stamp_moving_with_nothing_changed_reads_december_early_and_sends
     assert W.next_other_month("2026-11") == ("2026-10", "late")
     st["up"] = "Dec 1, 2026 12:20:00"  # FLICA's stamp moves; every month's trips stay as they were
     with caplog.at_level(logging.INFO, logger="flight_watcher"):
-        got = _next_read(W, F)
+        got = _next_read(W, F)  # 1.8.5 (g2): October on its own clock, before the stamp's mark
+        assert _bds(got) == ["mobile" if mobile else "1126", "1026"], got
+        assert W.sched_stale()["2026-12"]["why"] == W.SCHED_STAMP_WHY
+        got = _next_read(W, F)  # December on the stamp's mark
         assert _bds(got) == ["mobile" if mobile else "1126", "1226"], got
         assert W.S["schedule"]["2026-12"]["cur_stamp"] == st["up"] and "2026-12" not in W.sched_stale()
-        assert _bds(_next_read(W, F)) == ["mobile" if mobile else "1126", "1026"]  # October on its own clock
         _until(W, F, W.CLOCK.t + 4 * 3600)
     assert [r.getMessage() for r in caplog.records if "read early" in r.getMessage()] == [
         "schedule 2026-12: read early (FLICA's schedule stamp moved)"]  # once for one stamp change

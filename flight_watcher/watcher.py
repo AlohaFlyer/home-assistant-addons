@@ -6856,6 +6856,8 @@ SCHED_STAMP_WHY = "FLICA's schedule stamp moved"  # the why of 1.8.1's stamp rul
 # the read's SCHED_TRIES_PER_READ, never a load of its own. Past months keep their own cadence (a trade moves no past
 # day). 1.8.2 (merge): the rule is one more early re-read signal: stamp_marks marks such a month (S sched_stale), so it
 # takes the read's spare load first (other_months_order, totals_first), and it never forces a read of its own.
+# 1.8.5 (g2): first after a month that already waited a read past its freshness (the closed month's daily read), so
+# a stamp that moves on every read never holds that month back.
 def flica_stamp(s):
     """FLICA's "Last Updated" stamp ('Nov 23, 2026 05:37:39', HST) as a naive datetime, or None."""
     t = re.sub(r"\s+", " ", str(s or "").strip())
@@ -6897,11 +6899,13 @@ def stamp_marks(cur_month):
     since that month's read: its cur_stamp; not while it backs off after a failed read) is marked stale (S
     sched_stale, why SCHED_STAMP_WHY, one log line), so it takes this read's spare load first (other_months_order;
     totals_first: a marked month), after a month a trigger, Check now or the refresh button marked (the read such a
-    mark forced serves that month: merge review M1). Its read keeps the new cur_stamp, so one read per stamp change;
-    a month whose read failed is marked again only once its back-off is over. The mark never forces a read of its own
-    (forced True: sched_stale_force leaves it, defer_mark does not force it again), so its load is always inside a
-    read's SCHED_TRIES_PER_READ (a read with no load left: the next due read). A month with a mark already keeps that
-    one; the 5 min trigger gap does not apply (the stamp is its own limit). Returns the months marked; never raises."""
+    mark forced serves that month: merge review M1) and, 1.8.5 (g2), after a month that already waited a read past
+    its freshness (other_month_late: the closed month's daily read), so it waits one read at most. Its read keeps the
+    new cur_stamp, so one read per stamp change; a month whose read failed is marked again only once its back-off is
+    over. The mark never forces a read of its own (forced True: sched_stale_force leaves it, defer_mark does not force
+    it again), so its load is always inside a read's SCHED_TRIES_PER_READ (a read with no load left: the next due
+    read). A month with a mark already keeps that one; the 5 min trigger gap does not apply (the stamp is its own
+    limit). Returns the months marked; never raises."""
     try:
         marks, out = sched_stale(), []
         order = other_months_order(kept_bds(), cur_month)
@@ -7119,11 +7123,12 @@ def other_month_late(mon, cur_month, store=None, now=None):
 
 
 def other_months_order(bds, cur_month, store=None):
-    """1.8.2 (S1): the listed months other than cur_month in the order a read loads them: a month marked stale first
-    (1.8.2 merge: a month only FLICA's stamp marked after one a trigger, Check now or the refresh button marked); then a
-    month that already waited a read past its freshness (overdue by SCHED_FUTURE_FRESH_S or more: a future month
-    first, then the most overdue), so the closed month is read once a day although the next month is due on every
-    read, and never before a next month that already waited a read; then the future months (nearest first), then the
+    """1.8.2 (S1): the listed months other than cur_month in the order a read loads them: a month a trigger, Check now
+    or the refresh button marked stale first; then a month that already waited a read past its freshness (overdue by
+    SCHED_FUTURE_FRESH_S or more: a future month first, then the most overdue), so the closed month is read once a day
+    although the next month is due on every read, and never before a next month that already waited a read; 1.8.5
+    (g2): such a late month also goes before a month only FLICA's stamp marked (stamp_marks), which comes next, so a
+    stamp that moves on every read never starves the closed month; then the future months (nearest first), then the
     past ones (latest first). A month whose last read failed goes after those that did not, so one failing month never
     holds the others back, but only until it waited one read past its back-off: then it is ordered like the others, so
     a failing closed month is tried once per back-off step. Only months the schedule keeps (the latest three of those
@@ -7151,7 +7156,12 @@ def other_months_order(bds, cur_month, store=None):
         # 1.8.2 (merge review M1): a stamp mark (stamp_marks) after a trigger's, a press's or Check now's, so the
         # read a press or a trigger forced loads that month (December took it and the pressed month waited 30 min)
         mk = stale.get(m)
-        mark = (1 if isinstance(mk, dict) and mk.get("why") == SCHED_STAMP_WHY else 0) if m in stale else 2
+        stamp = m in stale and isinstance(mk, dict) and mk.get("why") == SCHED_STAMP_WHY
+        # 1.8.5 (g2): a month that already waited a read past its freshness (late; not one whose read just failed)
+        # goes before a stamp mark. FLICA's stamp moved every 1 to 2 h live, each move marked January, and the mark
+        # ranked first took every spare load: the closed November (fresh 24 h) went 47 h unread. The stamp-moved
+        # month is still read early otherwise, and waits one read at most when a late month takes the load.
+        mark = 0 if m in stale and not stamp else 1 if late and not failed else 2 if stamp else 3
         return (mark, 1 if failed else 0, 0 if late else 1, 0 if m > cur_month else 1,
                 -over if late else 0, n if m > cur_month else -n)
     return sorted(mons, key=rank)
