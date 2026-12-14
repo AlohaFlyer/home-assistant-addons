@@ -4,7 +4,10 @@
 
 Fixes from the live check of 1.8.2 on Pako (Dec 13, 2026), Ryan's pay forecast request (Dec 13) and the close-in
 edge day (Ryan's yes, Dec 13: one more FLICA page load a check, on a bid period's last day only). No portal contract
-change; no other FLICA load or budget change.
+change; no other FLICA load or budget change. A review of the merged groups found two interactions, fixed with tests
+(tests/test_fw185_integration_*.py): a session drop no longer un-forces FLICA's stamp mark (it forced one more schedule
+read, 2 loads, after the login when another month took the spare load), and a pilot's self re-arm keeps the record of
+his own FLICA logins (his next login still gets the longer yield).
 
 ### Paycheck forecast: imputed travel and withholding calibration
 

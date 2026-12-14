@@ -6883,9 +6883,9 @@ def sched_session_lost(label, url, seen, tries, month, mark, kind="lost"):
     too. Like the open time pot's (1.7.6): no failed read (sched_fail and its back-off as they were) and nothing against
     the path's breaker, and no more page is loaded on that session. (review r1) The read did not happen, so it is due at
     the first check after the login (S sched_lost_at: schedule_due), forced or not; the read before stays the read
-    before (sched_checked_at, read_at_prev), and every stale mark goes back unforced (the current month's, which this
-    read was to serve, and the later month's its spare load was to serve: a refresh press, a trigger, Check now), so
-    each forces its read again; a login (or the yield) comes between, so it never loops. (review r3) No 'next try' on
+    before (sched_checked_at, read_at_prev), and every stale mark but a stamp mark goes back unforced (the current
+    month's, which this read was to serve, and the later month's its spare load was to serve: a refresh press, a
+    trigger, Check now), so each forces its read again; a login (or the yield) comes between, so it never loops. (review r3) No 'next try' on
     the card (the back-off's due time may have passed). Returns 'needs_login' ('killed' for a killed page): check() ends
     and the main loop logs in again (or yields)."""
     said, then = SCHED_LOST_WORDS.get(kind, SCHED_LOST_WORDS["lost"])
@@ -6896,7 +6896,10 @@ def sched_session_lost(label, url, seen, tries, month, mark, kind="lost"):
     if isinstance(mark, dict):
         marks[month] = dict(mark)
     for v in marks.values():
-        if isinstance(v, dict):
+        # 1.8.5 (review): a stamp mark (SCHED_STAMP_WHY) is never forced on its own (stamp_marks), so it stays as it is:
+        # un-forced, it would force one more read of its month after the login (2 FLICA loads) when another month
+        # (a late one, a trigger's) took that read's spare load
+        if isinstance(v, dict) and v.get("why") != SCHED_STAMP_WHY:
             v["forced"] = False
     log.info("schedule read: %s (%d tries: %s); %s, the read is due after the login", said, tries, "; ".join(seen),
              then)
@@ -17408,7 +17411,8 @@ def main():
                     claimed, note = rearm_claim()  # 1.7.5: Pause turned on in the last instant cancels it too
                     if not claimed:
                         continue
-                    S["kills"] = []
+                    if note != POT_SELF_REARM_NOTE:  # 1.8.5 (review): an unattended self re-arm keeps the pilot's own
+                        S["kills"] = []  # FLICA logins on record, so his next login still gets the longer yield
                     S["pot_urls"] = {}
                     S["parse_fail"] = 0
                     S["relogin_streak"] = 0
