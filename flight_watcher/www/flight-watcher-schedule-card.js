@@ -174,12 +174,15 @@ const FWG_LIMITS = { 2026: { ss_base: 184500, cap_402g: 24500, cap_415c: 72000 }
 // prior month's imputed travel) is federal taxable and Social Security / Medicare wages but never paid in cash. The pay
 // model's imp_travel (dollars, the last advice's line as the next one's estimate) rides on imp_travel_day (7 or 22,
 // default 7): it joins T and the FICA wages only, never gross, net, 401(k) eligible pay or the employer base, so net
-// falls by the added withholding alone. fed_cal (default 1, from the fed_cal_from advice) scales the regular, not the
-// supplemental, federal withholding, clamped to 0.85..1.15. Absent attributes: the numbers as before, to the cent.
+// falls by the added withholding alone. 1.8.5 (p): imp_travel_day from the 15th on is the 22nd (the rule a check's own
+// payday uses below), so 20 or 21, the date a 22nd is paid after a weekend move, is the 22nd too, never the 7th.
+// fed_cal (default 1, from the fed_cal_from advice) scales the regular, not the supplemental, federal withholding,
+// clamped to 0.85..1.15 (a value that is not a positive number: not set). Absent attributes: the numbers as before,
+// to the cent.
 const fwgImp = (g, P) => {
   const pday = +g.pday === 7 || +g.pday === 22 ? +g.pday : +String(g.date || "").slice(8, 10) < 15 ? 7 : 22;
   const v = fwgR2(+P.imp_travel || 0);
-  return pday === (+P.imp_travel_day === 22 ? 22 : 7) && v > 0 ? v : 0;
+  return pday === (+P.imp_travel_day >= 15 ? 22 : 7) && v > 0 ? v : 0;
 };
 const fwgCal = (P) => { const c = +P.fed_cal; return c > 0 ? Math.min(1.15, Math.max(0.85, c)) : null; };
 // 1.8.5 (p): the check tooltip's lines for the two, only when used (r: a fwgCheck result, P: the pay model)
@@ -1454,7 +1457,11 @@ class FlightWatcherScheduleCard extends HTMLElement {
     // 1.6.2 (Release A item 15): each state too, not only last_updated: the pilot portal keeps the month helper
     // (input_number.flight_watcher_month_offset) in the page, and a step there need not move last_updated.
     // 1.8.2 (C4): and the bid month of today, so a page left open moves on at the bid period's first day (00:00 HST)
-    const sigM = sig + "|" + this._bidToday(h);
+    // 1.8.5 (p): and, admin only as the CrewTrac check, the pay model's last_updated: the routine republishes it after
+    // each advice, and an open card redraws its imp_travel and fed_cal then, not at another watched entity's change
+    const admin = this._isAdmin(h);
+    const sigM = sig + "|" + this._bidToday(h)
+      + (admin ? "|" + ((h.states["sensor.flight_watcher_pay_model"] || {}).last_updated || "") : "");
     this._h = h;
     if (!this._ageT && this.isConnected) this._ageT = setInterval(() => this._ageTick(), 1000);  // 1.7.12: it ticks
     if (sigM === this._sig) { this._ageTick(); return; }

@@ -165,12 +165,15 @@ def _model(**extra):
         "paid": {"2026-11-06": 3000.25, "2026-11-20": 4000.25}}, **extra)}
 
 
+def _admin(updated="a", **extra):
+    s = _read()
+    s["sensor.flight_watcher_state"]["attributes"]["role"] = "admin"
+    s["sensor.flight_watcher_pay_model"] = dict(_model(**extra), last_updated=updated)
+    return s
+
+
 def test_admin_card_tooltips_show_imputed_travel_on_the_7th_and_the_calibration():
-    def st(**extra):
-        s = _read()
-        s["sensor.flight_watcher_state"]["attributes"]["role"] = "admin"
-        s["sensor.flight_watcher_pay_model"] = _model(**extra)
-        return s
+    st = _admin
     got = _render([("plain", TIP_JS, st()),
                    ("imp", TIP_JS, st(imp_travel=300.00, fed_cal=1.0, fed_cal_from="2026-11-20"))])
     p, i = got["plain"], got["imp"]
@@ -184,3 +187,66 @@ def test_admin_card_tooltips_show_imputed_travel_on_the_7th_and_the_calibration(
     assert money(p["Dec 7"]["txt"]) - money(i["Dec 7"]["txt"]) in (70, 71)
     gross = [ln for ln in p["Dec 7"]["tip"].split("\n") if ln.startswith("Gross ")]
     assert gross and gross[0] in i["Dec 7"]["tip"]
+
+
+# 1.8.5 (p review): the same open card given a new hass three times (the pay model alone changes each time)
+TIPS3_JS = """async (s) => { const c = document.createElement('flight-watcher-schedule-card');
+  c.setConfig({}); document.body.appendChild(c);
+  const tips = () => { const out = {};
+    c.shadowRoot.querySelectorAll('.tchk .ti').forEach((x) => { const k = x.querySelector('.k'),
+      v = x.querySelector('[title]'); if (k && v) out[k.textContent] = v.title; }); return out; };
+  const out = [];
+  for (const st of s) { c.hass = {states: st, user: {is_owner: true}, callService: async () => {}};
+    await new Promise((ok) => setTimeout(ok, 50)); out.push(tips()); }
+  c.remove(); return out; }"""
+
+
+def test_a_new_pay_model_redraws_an_open_admin_card():
+    # 1.8.5 (p-1): the routine republishes the model after each advice; an open admin card shows its imp_travel and
+    # fed_cal at once (the pay model's last_updated is in the admin part of the redraw signature), and drops them when
+    # the next model has none. Before: the card kept the first model's numbers until another entity changed.
+    imp = dict(imp_travel=300.00, fed_cal=1.0, fed_cal_from="2026-11-20")
+    got = _render([("seq", TIPS3_JS, [_admin("a"), _admin("b", **imp), _admin("c")])])["seq"]
+    assert all({"Dec 7", "Dec 22"} <= set(t) for t in got)
+    assert "Imputed travel" not in got[0]["Dec 7"] and "calibrated" not in got[0]["Dec 7"]
+    assert "Imputed travel $300.00 (last month's, taxed, not paid)" in got[1]["Dec 7"]
+    assert "Federal withholding calibrated x1.000 from the 2026-11-20 advice" in got[1]["Dec 22"]
+    assert "Imputed travel" not in got[2]["Dec 7"] and "calibrated" not in got[2]["Dec 22"]
+
+
+def test_imp_travel_day_from_the_15th_on_names_the_22nd():
+    # 1.8.5 (p-2): imp_travel_day follows the rule a check's own payday uses (before the 15th is the 7th), so 20 or
+    # 21 (the date a 22nd is paid after a weekend move) means the 22nd. Before: only exactly 22 did (20: the 7th)
+    ytd = "{year:2026,ss_wages:10000,med_wages:0,c415:0,ee401:0}"
+    g7 = {"date": "2026-12-07", "gross": 1000, "eligible": 1000, "erBase": 0, "pday": 7}
+    g22 = dict(g7, date="2026-12-22", pday=22)
+    for day, on7, on22 in ((22, 0, 300), ("22", 0, 300), (21, 0, 300), (20, 0, 300), ("21", 0, 300), (15, 0, 300),
+                           (14, 300, 0), (7, 300, 0), (5, 300, 0), ("7", 300, 0), ("x", 300, 0), (None, 300, 0)):
+        m = dict(P, imp_travel=300.00, imp_travel_day=day)
+        assert (_check(m, g7, ytd)["imp"], _check(m, g22, ytd)["imp"]) == (on7, on22), day
+
+
+def test_imp_travel_counts_in_the_social_security_wages_year_to_date():
+    # 1.8.5 (p-t1): imputed travel fills the Social Security wage base like any wage: 8,800 to date, a 7th of 1,000
+    # plus 300.00 meets the 10,000 base (1,200 at 6.2% = 74.40), so the 22nd after it owes none
+    m = dict(P, imp_travel=300.00)
+    r = _run("const P=%s; const Y={year:2026,ss_wages:8800,med_wages:8800,c415:0,ee401:0};"
+             "const a=fwgCheck({date:'2026-12-07',gross:1000,eligible:1000,erBase:0,pday:7},Y,P);"
+             "const y7={...Y};"
+             "const b=fwgCheck({date:'2026-12-22',gross:1000,eligible:1000,erBase:0,pday:22},Y,P);"
+             "console.log(JSON.stringify({a,b,y7,Y}));" % json.dumps(m))
+    assert r["a"]["imp"] == 300 and r["a"]["ss"] == 74.4
+    assert r["y7"]["ss_wages"] == 10000 and r["y7"]["med_wages"] == 10100
+    assert r["b"]["imp"] == 0 and r["b"]["ss"] == 0 and r["b"]["net"] == 885.5
+    assert r["Y"]["ss_wages"] == 10000 and r["Y"]["med_wages"] == 11100
+
+
+def test_the_tooltip_names_fed_cal_from_and_the_factor_the_engine_used():
+    # 1.8.5 (p-t2, p-t3): fed_cal_from and last_stub differ when the newest advice is an off-cycle check (the routine
+    # keeps the calibration's own advice), and the line prints the clamped factor applied, never the raw attribute
+    m = dict(P, fed_cal=1.5, fed_cal_from="2026-11-06", last_stub="2026-11-20")
+    r = _run("const P=%s; const y={year:2026,ss_wages:10000,med_wages:0,c415:0,ee401:0};"
+             "const a=fwgCheck({date:'2026-12-22',gross:1000,eligible:1000,erBase:0,pday:22},y,P);"
+             "console.log(JSON.stringify({a, n: fwgNotes(a,P)}));" % json.dumps(m))
+    assert r["a"]["cal"] == 1.15 and r["a"]["fed"] == 115
+    assert r["n"] == ["Federal withholding calibrated x1.150 from the 2026-11-06 advice"]
