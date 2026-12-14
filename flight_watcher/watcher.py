@@ -7387,7 +7387,8 @@ def sched_change(old, s, read_at):
     the moves trade_check decides one quiet read later and pushes once (sched_moves_record). A month's first read (no
     copy on file) is no change. 1.8.2 (G1A-1): a change another month's page already reported (a trip on both pages,
     sched_seen) is left out of this one's event and moves; a read whose only changes are such is no change. 1.8.2
-    (G1A-2): the read is noted for its month (note_month_read). True when it changed."""
+    (G1A-2): the read is noted for its month (note_month_read). 1.8.5 (g3): a read whose trip set is the same as the
+    copy's (only the order of the rows differs, or a row is given twice) is no change. True when it changed."""
     note_month_read(s["month"], read_at)
     if not isinstance(old, dict) or not old:
         return False
@@ -7395,6 +7396,8 @@ def sched_change(old, s, read_at):
     if [(i["trip"], i["start"]) for i in was] == [(i["trip"], i["start"]) for i in now]:
         return False
     a, b = {i["trip"] + " " + i["start"] for i in was}, {i["trip"] + " " + i["start"] for i in now}
+    if a == b:  # 1.8.5 (g3): a reorder or a duplicated row: no 'SCHEDULE changed', no event (a false push), no moves
+        return False
     same = old.get("src") == s.get("src")  # the same page read twice (1.6.2: Schedule Lookup each time counts too)
     try:
         told, moved = sched_seen(s["month"], a - b, b - a, read_at, same)
@@ -7406,7 +7409,7 @@ def sched_change(old, s, read_at):
                  ", ".join(sorted(told)))
     ev = {"month": s["month"], "updated": s.get("updated", ""), "added": sorted(b - a - told),
           "removed": sorted(a - b - told), "totals": s.get("totals") or {}}
-    changed = bool(ev["added"] or ev["removed"]) or a == b  # 1.8.2 (G1A-1): not when another page told it all
+    changed = bool(ev["added"] or ev["removed"])  # 1.8.2 (G1A-1): not when another page told it all
     if changed:
         log.info("SCHEDULE changed %s", ev)
         pub("event/schedule_changed", ev, retain=False)
