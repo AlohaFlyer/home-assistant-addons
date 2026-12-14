@@ -170,6 +170,29 @@ const fwgWh = (T, w4, P) => {
 // 1.8.3 (Ryan, Nov 24): each tax year's limits. The pay model's own (from the stubs) hold for its tax_year; a check in a
 // later year uses that year's announced figures: SSA wage base (Oct 14 2026), IRS Notice 2026-66 (Nov 12 2026)
 const FWG_LIMITS = { 2026: { ss_base: 184500, cap_402g: 24500, cap_415c: 72000 }, 2027: { ss_base: 192300, cap_402g: 25500, cap_415c: 75000 } };
+// 1.8.5 (p): Ryan, Dec 13: the Dec 7 advance came in under the forecast net. Its earnings line "Imp Travel" (the
+// prior month's imputed travel) is federal taxable and Social Security / Medicare wages but never paid in cash. The pay
+// model's imp_travel (dollars, the last advice's line as the next one's estimate) rides on imp_travel_day (7 or 22,
+// default 7): it joins T and the FICA wages only, never gross, net, 401(k) eligible pay or the employer base, so net
+// falls by the added withholding alone. 1.8.5 (p): imp_travel_day from the 15th on is the 22nd (the rule a check's own
+// payday uses below), so 20 or 21, the date a 22nd is paid after a weekend move, is the 22nd too, never the 7th.
+// fed_cal (default 1, from the fed_cal_from advice) scales the regular, not the supplemental, federal withholding,
+// clamped to 0.85..1.15 (a value that is not a positive number: not set). Absent attributes: the numbers as before,
+// to the cent.
+const fwgImp = (g, P) => {
+  const pday = +g.pday === 7 || +g.pday === 22 ? +g.pday : +String(g.date || "").slice(8, 10) < 15 ? 7 : 22;
+  const v = fwgR2(+P.imp_travel || 0);
+  return pday === (+P.imp_travel_day >= 15 ? 22 : 7) && v > 0 ? v : 0;
+};
+const fwgCal = (P) => { const c = +P.fed_cal; return c > 0 ? Math.min(1.15, Math.max(0.85, c)) : null; };
+// 1.8.5 (p): the check tooltip's lines for the two, only when used (r: a fwgCheck result, P: the pay model)
+const fwgNotes = (r, P) => {
+  const m = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const iso = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || "")) ? String(d) : "";
+  const from = iso(P.fed_cal_from) || iso(P.last_stub) || "last";
+  return [r.imp > 0 ? `Imputed travel ${m(r.imp)} (last month's, taxed, not paid)` : "",
+    r.cal != null ? `Federal withholding calibrated x${r.cal.toFixed(3)} from the ${from} advice` : ""].filter(Boolean);
+};
 const fwgCheck = (g, ytd, P0) => {
   const yr = +g.date.slice(0, 4);
   const ty = +P0.tax_year || 0, P = !ty || yr === ty ? P0 : { ...P0, ...(FWG_LIMITS[yr] || {}) };  // no tax_year: P0 for every year
@@ -179,9 +202,10 @@ const fwgCheck = (g, ytd, P0) => {
   const def = fwgR2(Math.min((P.k401_pct || 0) * (g.eligible || 0), Math.max(0, (P.cap_402g || 0) - ytd.ee401), room));
   const er = (P.er_pct || 0) * (g.erBase || 0), erPlan = Math.min(er, Math.max(0, room - def)), erCash = fwgR2(er - erPlan);
   const gross = fwgR2(g.gross + erCash);
-  const T = fwgR2(gross - (g.meal || 0) - pre - def + (pre ? P.imputed || 0 : 0));
-  const supp = g.supp || 0;
-  const fed = fwgR2(fwgWh(T - supp, P.w4, P) + supp * (P.supp_rate || 0.22));
+  const imp = fwgImp(g, P);  // 1.8.5 (p): imputed travel, taxed not paid (0: T as before)
+  const T = fwgR2(gross - (g.meal || 0) - pre - def + (pre ? P.imputed || 0 : 0) + imp);
+  const supp = g.supp || 0, cal = fwgCal(P), reg = fwgWh(T - supp, P.w4, P);  // 1.8.5 (p): reg x fed_cal
+  const fed = fwgR2((cal == null ? reg : fwgR2(reg * cal)) + supp * (P.supp_rate || 0.22));
   const mw = fwgR2(T + def), ssRoom = Math.max(0, (P.ss_base || 0) - ytd.ss_wages);
   const ss = fwgR2(Math.min(mw, ssRoom) * 0.062), med = fwgR2(mw * 0.0145);
   const at = P.addl_med_at || 200000;
@@ -189,7 +213,8 @@ const fwgCheck = (g, ytd, P0) => {
   ytd.ss_wages += Math.min(mw, ssRoom); ytd.med_wages += mw; ytd.c415 += def + erPlan; ytd.ee401 += def;
   const aft = P.aftertax || 0;
   const net = fwgR2(gross - fed - ss - med - addl - def - pre - aft);
-  return { date: g.date, gross, erCash, T, fed, ss, med, addl, def, pre, aft, net, toChk: fwgR2(net - (P.allot || 0)) };
+  return { date: g.date, gross, erCash, T, fed, ss, med, addl, def, pre, aft, net, toChk: fwgR2(net - (P.allot || 0)),
+    imp, mw, cal };  // 1.8.5 (p): imp, the Medicare wages and the federal factor used (null: none)
 };
 // FW-0072 (Ryan, Nov 19): a pilot's pay stub (PDF) read in his browser to set his tax rates. Nothing leaves the device
 // and nothing of the stub is kept: the file's bytes and text live in this function's locals only, and the caller keeps
@@ -1432,7 +1457,11 @@ class FlightWatcherScheduleCard extends HTMLElement {
     // 1.6.2 (Release A item 15): each state too, not only last_updated: the pilot portal keeps the month helper
     // (input_number.flight_watcher_month_offset) in the page, and a step there need not move last_updated.
     // 1.8.2 (C4): and the bid month of today, so a page left open moves on at the bid period's first day (00:00 HST)
-    const sigM = sig + "|" + this._bidToday(h);
+    // 1.8.5 (p): and, admin only as the CrewTrac check, the pay model's last_updated: the routine republishes it after
+    // each advice, and an open card redraws its imp_travel and fed_cal then, not at another watched entity's change
+    const admin = this._isAdmin(h);
+    const sigM = sig + "|" + this._bidToday(h)
+      + (admin ? "|" + ((h.states["sensor.flight_watcher_pay_model"] || {}).last_updated || "") : "");
     this._h = h;
     if (!this._ageT && this.isConnected) this._ageT = setInterval(() => this._ageTick(), 1000);  // 1.7.12: it ticks
     if (sigM === this._sig) { this._ageTick(); return; }
@@ -2581,8 +2610,11 @@ class FlightWatcherScheduleCard extends HTMLElement {
           for (let guard = 0; guard < 36 && (cy < ny || (cy === ny && cm <= nm)); guard++) {
             const a = pd(cy, cm, 7), t = pd(cy, cm, 22), pm0 = cm === 0 ? 11 : cm - 1, py0 = cm === 0 ? cy - 1 : cy;
             const ga = adv(cy, cm), mp = mPay(py0, pm0), gt = mp.pay - adv(py0, pm0);
-            const evs = [[a, { gross: ga, eligible: ga, erBase: 0 }, `${MONTHS[cm]} advance, 37:30 x $${(ga / 37.5).toFixed(2)}`],
-              [t, { gross: gt, eligible: gt, erBase: mp.pay, meal: +PM.meal_nt || 0 }, `${MONTHS[pm0]} true-up: ${mp.why}, less the ${usd(adv(py0, pm0))} advance`]];
+            // 1.8.5 (p): pday names the payday (7 or 22) that a weekend move hides, for imp_travel_day
+            const gA = { gross: ga, eligible: ga, erBase: 0, pday: 7 };
+            const gT = { gross: gt, eligible: gt, erBase: mp.pay, meal: +PM.meal_nt || 0, pday: 22 };
+            const evs = [[a, gA, `${MONTHS[cm]} advance, 37:30 x $${(ga / 37.5).toFixed(2)}`],
+              [t, gT, `${MONTHS[pm0]} true-up: ${mp.why}, less the ${usd(adv(py0, pm0))} advance`]];
             for (const [dt, g, what] of evs) {
               const di = iso(dt);
               if (di <= PM.last_stub) { if (paid[di] != null) out[di] = { paid: +paid[di], what }; continue; }
@@ -2597,6 +2629,7 @@ class FlightWatcherScheduleCard extends HTMLElement {
             if (r.paid != null) return this._esc(`${di}: paid. Net ${c2(r.paid)} (pay stub).`);
             return this._esc([`${di}: ${r.what}.`, `Gross ${c2(r.gross)}${r.erCash ? ` (with ${c2(r.erCash)} ER 415(c) excess)` : ""}`,
               `Federal ${c2(r.fed)}, Social Security ${c2(r.ss)}, Medicare ${c2(fwgR2(r.med + r.addl))}`,
+              ...fwgNotes(r, PM),  // 1.8.5 (p): imputed travel, the federal calibration (only when used)
               `401(k) ${c2(r.def)}, benefits ${c2(r.pre)}, after-tax deductions ${c2(r.aft)}`,
               `Net ${c2(r.net)}; to main checking after ${c2(+PM.allot || 0)} allotments ${c2(r.toChk)}`,
               `Estimate from pay stubs through ${PM.last_stub}${+di.slice(0, 4) > yr ? `; ${yr} tax tables until ${di.slice(0, 4)}'s are loaded` : ""}.`].join("\n"));
