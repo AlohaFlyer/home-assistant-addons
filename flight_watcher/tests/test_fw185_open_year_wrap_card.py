@@ -23,12 +23,15 @@ PKG_JAN = {"cols": COLS, "start": "2026-12-31", "end": "2027-01-30", "rows": [
     ["H3975", "08:00", "0900", "18:00", 0, 600, "HNL-LAX-HNL", "10h00", "10h00", "31", "9h00", "CA01FO01"]]}
 
 
-def _months(dec_items, jan=False):
+def _months(dec_items, jan=False, jan_items=(), dec_to="2026-12-31"):
+    """dec_to: the last day on December's page (FLICA's mobile page can run past the month); jan_items: his January
+    trips (January's page is then there too)."""
     m = {"2026-12": {"items": [dict(i) for i in dec_items], "days": _days(LAY if dec_items else {}, "2026-12-01",
-                                                                          "2026-12-31", ""),
+                                                                          dec_to, ""),
                      "totals": {"block": "10:00", "credit": "12:00"}}}
-    if jan:  # January's page starts on its bid period's first day, Dec 31 (the trip in progress has no code day)
-        m["2027-01"] = {"items": [], "days": _days(LAY if dec_items else {}, "2026-12-31", "2027-01-31", ""),
+    if jan or jan_items:  # January's page: from its bid period's first day, Dec 31 (a trip in progress has no code day)
+        m["2027-01"] = {"items": [dict(i) for i in jan_items],
+                        "days": _days(LAY if dec_items else {}, "2026-12-31", "2027-01-31", ""),
                         "totals": {"block": "0:00", "credit": "0:00"}}
     return m
 
@@ -69,6 +72,7 @@ def test_december_page_a_pot_trip_into_january_clashes_with_his_trip_on_dec_31()
     (["2027-01-01"], "clash", "clashes with a blocked day"),
     ([], "fit", "fits"),
     (["2026-01-01"], "fit", "fits"),  # a day of last year's January is not the trip's
+    (["2027-01-02"], "fit", "fits"),  # 1.8.5 (g1) review: the day after its end (Jan 1) is not the trip's
 ])
 def test_december_page_a_pot_trip_into_january_on_a_blocked_day(blocked, cls, title):
     """No trip of his near the year end; pot H3971 31Dec-01Jan. Dec 31 or Jan 1 (2027) blocked: it shows blocked."""
@@ -110,3 +114,69 @@ def test_january_page_ideas_mark_a_december_carry_in_trip_open(src):
     if src == "pot":
         assert row["html"][OPEN] == _span("fit", "fits", "LAX", "H3975"), row["html"][OPEN]
     assert "1 open now, 1 in the package" in row["html"][IDEAS], row["html"][IDEAS]
+
+
+# 1.8.5 (g1) review: the end of a span across the year (g1-t1), a one-day turn (g1-t2) and a January start on a
+# December page that runs into January (g1-t3)
+H3966 = {"trip": "H3966", "start": "2027-01-20", "end": "2027-01-22", "lay": "SFO"}
+OWN_JAN = {"H3966|2027-01-20": {"report": "08:00", "last_arr": "15:00", "blk": "10:00", "credit": "12:00", "seat": "FO",
+                                "crew": [], "duties": _two(540, 840, 300, 3480, 3780, 300, "SFO")}}
+
+
+def test_january_page_a_carry_in_trip_ends_this_january_and_fits_before_his_later_trip():
+    """January's page, Dec 31 free, his H3966 Jan 20 to 22: pot H3972 31Dec-02Jan ends 2027-01-02, so it fits. An end
+    rolled from the viewed year (2028-01-02) or left open would reach H3966 and show a clash."""
+    pot = [{"pairing": "H3972", "start": "31Dec", "end": "02Jan", "layover": "LAX"}]
+    with _browser() as b:
+        r = _render(b, _st(_months([], jan_items=[H3966]), 2, pot, own=OWN_JAN), "2027-01",
+                    files={"2027-01": PKG_JAN})
+    assert not r["errors"], r["errors"]
+    cell = r["rows"]["2026-12-31"]["html"][OPEN]
+    assert cell == _span("fit", "fits", "LAX", "H3972"), cell
+
+
+@pytest.mark.parametrize("blocked,cls,title", [
+    (["2027-01-02"], "clash", "clashes with a blocked day"),  # its last day
+    (["2027-01-03"], "fit", "fits"),  # the day after its end
+])
+def test_january_page_a_carry_in_trip_against_a_blocked_day_after_new_year(blocked, cls, title):
+    """January's page, nothing of his near: pot H3972 31Dec-02Jan spans 2026-12-31 to 2027-01-02, no further."""
+    pot = [{"pairing": "H3972", "start": "31Dec", "end": "02Jan", "layover": "LAX"}]
+    with _browser() as b:
+        r = _render(b, _st(_months([], jan=True), 2, pot, blocked, own={}), "2027-01", files={"2027-01": PKG_JAN})
+    assert not r["errors"], r["errors"]
+    cell = r["rows"]["2026-12-31"]["html"][OPEN]
+    assert cell == _span(cls, title, "LAX", "H3972"), (blocked, cell)
+
+
+def test_december_page_a_one_day_turn_stays_one_day():
+    """His H3964 Dec 29 to 31. A pot turn with no end (H3984 20Dec) and one whose end is its start (H3987 22Dec-22Dec)
+    are one day each: they fit, never rolled a year on to reach H3964. A turn inside his trip still clashes."""
+    pot = [{"pairing": "H3984", "start": "20Dec", "turn": "OGG"},
+           {"pairing": "H3987", "start": "22Dec", "end": "22Dec", "turn": "KOA"},
+           {"pairing": "H3988", "start": "30Dec", "turn": "LIH"}]
+    with _browser() as b:
+        r = _render(b, _st(_months([H3964]), 1, pot), "2026-12", files={"2026-12": PKG_DEC})
+    assert not r["errors"], r["errors"]
+    rows = r["rows"]
+    assert rows["2026-12-20"]["html"][OPEN] == _span("fit", "fits", "OGG", "H3984"), rows["2026-12-20"]["html"][OPEN]
+    assert rows["2026-12-22"]["html"][OPEN] == _span("fit", "fits", "KOA", "H3987"), rows["2026-12-22"]["html"][OPEN]
+    assert rows["2026-12-30"]["html"][OPEN] == _span("clash", "clashes with H3964", "LIH", "H3988"), \
+        rows["2026-12-30"]["html"][OPEN]
+
+
+@pytest.mark.parametrize("blocked,cls,title", [
+    ([], "fit", "fits"),
+    (["2027-01-02"], "clash", "clashes with a blocked day"),
+])
+def test_december_page_into_january_puts_a_january_start_on_its_row(blocked, cls, title):
+    """December's page runs to Jan 2 (FLICA's mobile page runs past the month, as November's runs to Dec 2): pot
+    H3985 01Jan-02Jan is next year's, on the 2027-01-01 row, and its Jan 2 is the blocked day's."""
+    pot = [{"pairing": "H3985", "start": "01Jan", "end": "02Jan", "layover": "SEA"}]
+    with _browser() as b:
+        r = _render(b, _st(_months([H3964], dec_to="2027-01-02"), 1, pot, blocked), "2026-12",
+                    files={"2026-12": PKG_DEC})
+    assert not r["errors"], r["errors"]
+    assert "2027-01-01" in r["rows"], sorted(r["rows"])[-3:]
+    cell = r["rows"]["2027-01-01"]["html"][OPEN]
+    assert cell == _span(cls, title, "SEA", "H3985"), (blocked, cell)
