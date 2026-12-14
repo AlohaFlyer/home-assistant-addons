@@ -227,13 +227,16 @@
   - variables:
       p: '{{ trigger.payload_json }}'
   - variables:
-      msg: '{% set y = now().year %}{% set s = strptime(p.start ~ y, ''%d%b%Y'', none)
-        %}{% set e = strptime((p.end or p.start) ~ y, ''%d%b%Y'', none) %}{% if s
-        %}{{ s.strftime(''%a'')[:2] }} {{ s.strftime(''%b'') }} {{ s.day }}{% if e
-        and e != s %} - {{ e.strftime(''%a'')[:2] }} {{ e.strftime(''%b'') }} {{ e.day
-        }}{% endif %}{% else %}{{ p.dates }}{% endif %}{% set ca = (p.captain or '''')
-        %}{% if ca %} | {{ ''OPEN'' if ca == ''OPEN'' else ca.split('', '')[0] }}{%
-        endif %}
+      msg: '{% set tn = now() %}{% set m0 = strptime(p.start ~ ''2000'', ''%d%b%Y'',
+        none) %}{% set y = tn.year + ((-1 if m0.month - tn.month > 6 else 1 if tn.month
+        - m0.month > 6 else 0) if m0 else 0) %}{% set s = strptime(p.start ~ y, ''%d%b%Y'',
+        none) %}{% set e = strptime((p.end or p.start) ~ (s.year if s else y), ''%d%b%Y'',
+        none) %}{% if s and e and e < s %}{% set e = strptime((p.end or p.start) ~
+        (s.year + 1), ''%d%b%Y'', none) %}{% endif %}{% if s %}{{ s.strftime(''%a'')[:2]
+        }} {{ s.strftime(''%b'') }} {{ s.day }}{% if e and e != s %} - {{ e.strftime(''%a'')[:2]
+        }} {{ e.strftime(''%b'') }} {{ e.day }}{% endif %}{% else %}{{ p.dates }}{%
+        endif %}{% set ca = (p.captain or '''') %}{% if ca %} | {{ ''OPEN'' if ca
+        == ''OPEN'' else ca.split('', '')[0] }}{% endif %}
 
         {% set d = strptime(p.depart or '''', ''%H:%M'', none) %}{% set a = strptime(p.arrive
         or '''', ''%H:%M'', none) %}Dep {{ d.strftime(''%-I:%M%p'').lower() if d else
@@ -494,10 +497,14 @@
       lay: '{{ p.layover if p.layover not in [none, '''', ''-none-''] else (''**''
         ~ p.turn ~ ''**'' if p.turn else ''Turn'') }}'
   - variables:
-      msg: '{% set y = now().year %}{% set s = strptime((p.start or '''') ~ y, ''%d%b%Y'',
-        none) %}{% set e = strptime((p.end or p.start or '''') ~ y, ''%d%b%Y'', none)
-        %}{% if s %}{{ s.strftime(''%a'')[:2] }} {{ s.strftime(''%b'') }} {{ s.day
-        }}{% if e and e != s %} - {{ e.strftime(''%a'')[:2] }} {{ e.strftime(''%b'')
+      msg: '{% set tn = now() %}{% set m0 = strptime((p.start or '''') ~ ''2000'',
+        ''%d%b%Y'', none) %}{% set y = tn.year + ((-1 if m0.month - tn.month > 6 else
+        1 if tn.month - m0.month > 6 else 0) if m0 else 0) %}{% set s = strptime((p.start
+        or '''') ~ y, ''%d%b%Y'', none) %}{% set e = strptime((p.end or p.start or
+        '''') ~ (s.year if s else y), ''%d%b%Y'', none) %}{% if s and e and e < s
+        %}{% set e = strptime((p.end or p.start or '''') ~ (s.year + 1), ''%d%b%Y'',
+        none) %}{% endif %}{% if s %}{{ s.strftime(''%a'')[:2] }} {{ s.strftime(''%b'')
+        }} {{ s.day }}{% if e and e != s %} - {{ e.strftime(''%a'')[:2] }} {{ e.strftime(''%b'')
         }} {{ e.day }}{% endif %}{% else %}{{ p.dates }}{% endif %}{% if p.captain
         %} | {{ p.captain.split('', '')[0] }}{% endif %}
 

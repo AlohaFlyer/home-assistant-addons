@@ -1647,6 +1647,21 @@ class FlightWatcherScheduleCard extends HTMLElement {
     const mm = MON3.indexOf((s || "").slice(2, 5).toUpperCase()); if (mm < 0) return "";
     return `${y}-${String(mm + 1).padStart(2, "0")}-${(s || "").slice(0, 2)}`;
   }
+  // 1.8.5 (g1): a pot or Tradeboard DDMon (no year) in the year nearest the viewed month (y, m 0-based), the pot
+  // card's rule: on December's page '01Jan' is next year's, on January's page '31Dec' (a carry-in start: a bid period
+  // from Dec 31) last year's. _iso(s, y) gave both the viewed month's year
+  _isoNear(s, y, m) {
+    const mm = MON3.indexOf((s || "").slice(2, 5).toUpperCase()); if (mm < 0) return "";
+    return this._iso(s, y + (mm - m > 6 ? -1 : m - mm > 6 ? 1 : 0));
+  }
+  // 1.8.5 (g1): a pot row's first and last day [a, b] (ISO). The end takes the start's year and rolls forward a year
+  // when it falls before the start: 31Dec-01Jan ended on Jan 1 of the start's own year before, so busy(a, b) and the
+  // blocked day test never matched and the trip showed 'fits' beside a trip of his on Dec 31
+  _isoSpan(s, e, y, m) {
+    const a = this._isoNear(s, y, m); if (!a) return ["", ""];
+    const ya = parseInt(a.slice(0, 4), 10), b = this._iso(e, ya);
+    return [a, !b ? a : b < a ? this._iso(e, ya + 1) : b];
+  }
   // US federal and Hawaii state holidays: the shared grid's (fwgHol)
   _hol(iso) { return fwgHol(iso); }
   _easter(y) { return fwgEaster(y); }
@@ -1936,8 +1951,9 @@ class FlightWatcherScheduleCard extends HTMLElement {
       const inTrip = (d) => near.some((it) => it.trip !== "VAC" && it.trip !== PAYP && it.start <= d && d <= (it.end || it.start));
       const opens = {};
       for (const p of pot) {
-        const a = this._iso(p.start || (p.dates || "").split("-")[0], y);
-        const b = this._iso(p.end || (p.dates || "").split("-")[1] || p.start, y) || a;
+        // 1.8.5 (g1): the year nearest the viewed month, the end after the start (31Dec-01Jan on December's page)
+        const [a, b] = this._isoSpan(p.start || (p.dates || "").split("-")[0],
+          p.end || (p.dates || "").split("-")[1] || p.start, y, m);
         if (!a) continue;
         const clash = busy(a, b) || ([...blocked].find((d) => a <= d && d <= b) ? { trip: "a blocked day" } : null);
         const city = (p.layover && !/none/i.test(p.layover)) ? p.layover : (p.turn || "");
@@ -2139,8 +2155,9 @@ class FlightWatcherScheduleCard extends HTMLElement {
       }
       // tag-on suggestions keyed by the day they report
       const tags = {};
-      const avail = new Set([...pot.map((p) => `${p.pairing}|${this._iso(p.start, y)}`)]);
-      const tbAvail = new Set(tb.map((p) => `${p.pairing}|${this._iso(p.start, y)}`));
+      // 1.8.5 (g1): a start in the year nearest the viewed month (a carry-in '31Dec' on January's page is last year's)
+      const avail = new Set([...pot.map((p) => `${p.pairing}|${this._isoNear(p.start, y, m)}`)]);
+      const tbAvail = new Set(tb.map((p) => `${p.pairing}|${this._isoNear(p.start, y, m)}`));
       const vacDays = (a, b) => items.some((it) => it.trip === "VAC" && a <= it.end && b >= it.start);
       const blkDays = (a, b) => [...blocked].some((d) => a <= d && d <= b);
       if (pk) {
