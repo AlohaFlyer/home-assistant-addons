@@ -180,3 +180,41 @@ def test_december_page_into_january_puts_a_january_start_on_its_row(blocked, cls
     assert "2027-01-01" in r["rows"], sorted(r["rows"])[-3:]
     cell = r["rows"]["2027-01-01"]["html"][OPEN]
     assert cell == _span(cls, title, "SEA", "H3985"), (blocked, cell)
+
+
+# 1.8.5 (g1): re-review (g1-rr1), the end takes the START's year, not the viewed month's. The cases above all view
+# the start's own year or put nothing of his after the end, so an end dated from the viewed year (2027-12-31 for a
+# carry-in '31Dec' turn on January's page, 2028-01-02 for 01Jan-02Jan on December's page) passed them all. Here a
+# trip of his, or a blocked day, sits after the true end in the following month: only the start's year keeps the
+# trip off them.
+@pytest.mark.parametrize("later", ["his trip", "a blocked day"])
+def test_january_page_a_one_day_carry_in_turn_ends_on_dec_31(later):
+    """January's page, Dec 31 free: pot H3975 '31Dec' (no end) and H3976 31Dec-31Dec are one day each, 2026-12-31.
+    His H3966 Jan 20 to 22 (or Jan 20 blocked) is not theirs: both fit."""
+    pot = [{"pairing": "H3975", "start": "31Dec", "layover": "LAX"},
+           {"pairing": "H3976", "start": "31Dec", "end": "31Dec", "turn": "OGG"}]
+    if later == "his trip":
+        st = _st(_months([], jan_items=[H3966]), 2, pot, own=OWN_JAN)
+    else:
+        st = _st(_months([], jan=True), 2, pot, ["2027-01-20"], own={})
+    with _browser() as b:
+        r = _render(b, st, "2027-01", files={"2027-01": PKG_JAN})
+    assert not r["errors"], r["errors"]
+    cell = r["rows"]["2026-12-31"]["html"][OPEN]
+    assert cell == _span("fit", "fits", "LAX", "H3975") + "<br>" + _span("fit", "fits", "OGG", "H3976"), (later, cell)
+
+
+@pytest.mark.parametrize("later", ["his trip", "a blocked day"])
+def test_december_page_into_january_a_january_trip_ends_this_january(later):
+    """December's page runs to Jan 2: pot H3985 01Jan-02Jan spans 2027-01-01 to 2027-01-02. His H3966 Jan 20 to 22
+    (or Jan 20 blocked) is not on it: it fits."""
+    pot = [{"pairing": "H3985", "start": "01Jan", "end": "02Jan", "layover": "SEA"}]
+    if later == "his trip":
+        st = _st(_months([H3964], jan_items=[H3966], dec_to="2027-01-02"), 1, pot, own={**OWN, **OWN_JAN})
+    else:
+        st = _st(_months([H3964], jan=True, dec_to="2027-01-02"), 1, pot, ["2027-01-20"])
+    with _browser() as b:
+        r = _render(b, st, "2026-12", files={"2026-12": PKG_DEC})
+    assert not r["errors"], r["errors"]
+    cell = r["rows"]["2027-01-01"]["html"][OPEN]
+    assert cell == _span("fit", "fits", "SEA", "H3985"), (later, cell)
