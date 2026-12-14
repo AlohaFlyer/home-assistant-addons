@@ -6763,8 +6763,12 @@ SCHED_FORCED = {"used": False}  # 1.6.1: one forced read per start (first pass, 
 
 def schedule_due(force, now=None):
     """1.6.1: may schedule_check read now. While reads fail, only the back-off's due time (or the first forced read
-    of this start) lets one through; otherwise as before: forced, or SCHED_GAP_S after the last read."""
+    of this start) lets one through; otherwise as before: forced, or SCHED_GAP_S after the last read. 1.8.5 (g5): a
+    read that met a lost or killed session (sched_session_lost) is due at the first check after the login, forced or
+    not, back-off or not (S sched_lost_at, cleared when a read starts)."""
     now = time.time() if now is None else now
+    if S.get("sched_lost_at"):
+        return True
     if int(S.get("sched_fail") or 0):
         if now >= float(S.get("sched_next_at") or 0):
             return True
@@ -6792,13 +6796,62 @@ def schedule_failed(seen, why=(), paths=(), month=None):
     publish_schedule()
 
 
-def sched_status(why, tries):
+def sched_status(why, tries, nxt=None):
     """1.6.2: S['sched_status'] for a read that accepted nothing: the reason in words (no URL, no employee number),
-    when, and when the next read is due (HST clock times for the card)."""
-    nxt = float(S.get("sched_next_at") or 0)
+    when, and when the next read is due (HST clock times for the card). 1.8.5 (g5): nxt 0 for none (a lost session:
+    the read is due after the login, not at the back-off's due time, which may have passed)."""
+    nxt = float(S.get("sched_next_at") or 0) if nxt is None else nxt
     S["sched_status"] = {"ok": False, "why": why[:300], "at": now_iso(), "at_hst": hst_hm(time.time()),
                          "next_try": datetime.fromtimestamp(nxt, timezone.utc).isoformat() if nxt else "",
                          "next_hst": hst_hm(nxt) if nxt else "", "tries": tries}
+
+
+# 1.8.5 (g5): sched_session_lost's kinds, in words for the log and the card (what FLICA showed, what comes next)
+SCHED_LOST_WORDS = {"lost": ("FLICA session lost", "logging in again"),
+                    "expired": ("session expired page", "logging in again"),
+                    "killed": ("killed page (a FLICA login elsewhere)", "the Watcher yields")}
+
+
+def sched_lost_trusted():
+    """1.8.5 (g5): (review r2) the schedule read's lost session (FLICA's session lost text on the mobile schedule, or an
+    expired page) ends the check only when no login was asked for since the last good check (S relogin_streak 0, which
+    only the end of a good check and Re-arm reset). So the schedule read only ever starts a run of logins and never
+    extends one: the same page again right after the login it asked for is read the way it was before 1.8.5, a failed
+    read (FW-0069: FLICA prints that text on a live session too), and the open time pot page decides. The main loop's
+    park after 6 logins in a row is never reached through the schedule read."""
+    try:
+        return int(S.get("relogin_streak") or 0) == 0
+    except (TypeError, ValueError):
+        return True
+
+
+def sched_session_lost(label, url, seen, tries, month, mark, kind="lost"):
+    """1.8.5 (g5): the read met a session that is gone: FLICA's session lost page on the mobile schedule
+    (SESSION_LOST_TXT, kind 'lost'), or (review r4) an expired or killed page on either path, which end every other read
+    too. Like the open time pot's (1.7.6): no failed read (sched_fail and its back-off as they were) and nothing against
+    the path's breaker, and no more page is loaded on that session. (review r1) The read did not happen, so it is due at
+    the first check after the login (S sched_lost_at: schedule_due), forced or not; the read before stays the read
+    before (sched_checked_at, read_at_prev), and every stale mark goes back unforced (the current month's, which this
+    read was to serve, and the later month's its spare load was to serve: a refresh press, a trigger, Check now), so
+    each forces its read again; a login (or the yield) comes between, so it never loops. (review r3) No 'next try' on
+    the card (the back-off's due time may have passed). Returns 'needs_login' ('killed' for a killed page): check() ends
+    and the main loop logs in again (or yields)."""
+    said, then = SCHED_LOST_WORDS.get(kind, SCHED_LOST_WORDS["lost"])
+    seen.append(f"{sched_label(url)}: {said}")
+    S["sched_checked_at"] = float(SCHED_READ.get("prev_at") or 0)
+    S["sched_lost_at"] = time.time()
+    marks = sched_stale()
+    if isinstance(mark, dict):
+        marks[month] = dict(mark)
+    for v in marks.values():
+        if isinstance(v, dict):
+            v["forced"] = False
+    log.info("schedule read: %s (%d tries: %s); %s, the read is due after the login", said, tries, "; ".join(seen),
+             then)
+    sched_status(f"{label}: {said}; {then}", tries, nxt=0)
+    save_state(S)
+    publish_schedule()
+    return "killed" if kind == "killed" else "needs_login"
 
 
 LEFTMENU = f"{BASE}/online/leftmenu.cgi?whosepage=Crewmember"
@@ -7932,12 +7985,15 @@ def publish_schedule(updated=None, source=None):
 def schedule_check(fl, force=False):
     """Read only: the pilot's current month (1.6.2: at most SCHED_TRIES_PER_READ loads, sched_cands' order), publish
     sensor.<prefix>_schedule and an event when trips change. A page for another month is refused (a rollover never
-    keeps last month as this one). Never stops the pot watch."""
+    keeps last month as this one). 1.8.5 (g5): 'needs_login' when the read met FLICA's session lost page on the
+    mobile schedule or an expired page, 'killed' for a killed page (sched_session_lost): check() ends there and logs
+    in again (or yields). It never stops the pot watch for long: a lost or expired page ends a check only when no
+    login was asked for since the last good check (sched_lost_trusted)."""
     if not schedule_due(force):
-        return
+        return None
     SCHED_READ.update(left=SCHED_TRIES_PER_READ, lookup_ok=False, lookup_failed=False)  # 1.6.2 review: all loads
     try:
-        _schedule_read(fl, force)
+        return _schedule_read(fl, force)
     finally:
         SCHED_READ.update(left=None, lookup_ok=False, lookup_failed=False, prev_at=0)
 
@@ -7963,6 +8019,7 @@ def _schedule_read(fl, force):
     except (TypeError, ValueError):
         SCHED_READ["prev_at"] = 0
     S["sched_checked_at"] = time.time()
+    S.pop("sched_lost_at", None)  # 1.8.5 (g5): (review r1) the read a lost session asked for is this one
     store = S.setdefault("schedule", {})
     cur_month = sched_month()  # 1.8.2 (LIVE-10): the bid month of today (Dec 1 is November's), not the calendar's
     cur_mark = sched_stale().pop(cur_month, None)  # 1.8.2: a mark for the current month (refresh, Check now) is served
@@ -8056,6 +8113,11 @@ def _schedule_read(fl, force):
             bfail(path, f"{label}: load error ({type(e).__name__})")
             continue
         kind = classify(html)
+        if kind == "killed" or (kind == "expired" and sched_lost_trusted()):
+            # 1.8.5 (g5): (review r4) FLICA ended the session (his own login elsewhere, or expired): the read ends as
+            # every other read does on these pages, with no more load on that session and nothing against the path
+            # (a killed page met here counted against the mobile path's breaker, which no good read closes)
+            return sched_session_lost(label, url, seen, tries, cur_month, cur_mark, kind)
         if kind != "ok":
             seen.append(f"{sched_label(url)}: {kind}")
             why.append(f"{label}: {'a CAPTCHA page (never answered)' if kind == 'captcha' else kind + ' page'}")
@@ -8074,6 +8136,15 @@ def _schedule_read(fl, force):
             sp = parse_schedule(html)
         if not sp:
             text = visible_text(html)
+            if path == "schedule" and SESSION_LOST_TXT in text and sched_lost_trusted():
+                # 1.8.5 (g5): FLICA dropped the session (Ryan's log, Dec 10 to 13: about every 6 h). On the mobile
+                # schedule, a mobile page as the open time pot is, its "application error initializesessiondata()
+                # failed" is a lost session (1.7.6, t1301): it counted as "not a schedule page" before, and as that
+                # path is loaded only when Schedule Lookup fails, no good read ever closed its breaker (the 3rd drop
+                # stopped it 30 min, each later one at once, up to 6 h). On Schedule Lookup the same text stays a
+                # failed read (FW-0069: a hidden lookup prints it on a live session). (review r2) The same page again
+                # right after the login it asked for is a failed read, as before (sched_lost_trusted)
+                return sched_session_lost(label, url, seen, tries, cur_month, cur_mark)
             said = next((h for h in SCHED_REFUSED if h in text), "")
             seen.append(f"{sched_label(url)}: {text[:120]}")
             why.append(f"{label}: FLICA answered '{said}'" if said else f"{label}: not a schedule page")
@@ -15400,7 +15471,10 @@ def check(fl):
     # 1.6.1: with no schedule stored, only the start's first pass forces the read (not every loop); then the back-off
     # 1.8.2 (S3, S4): a month marked stale (a trigger, the refresh button) forces one read at once, through the gate
     stale = sched_stale_force()
-    read_guard(schedule_check, fl, force=full or stale or (not S.get("schedule") and not SCHED_FORCED["used"]))
+    force = full or stale or (not S.get("schedule") and not SCHED_FORCED["used"])
+    lost = read_guard(schedule_check, fl, force=force)
+    if lost in ("needs_login", "killed"):
+        return lost  # 1.8.5 (g5): the schedule read met a lost (or killed) session: no more loads, log in (or yield)
     read_guard(own_trip_times, fl, full, optional=True)  # 1.6.2 review: optional reads (a pilot's budget, GATE_KEEP)
     publish_working_flight()  # FW-0067
     versions_check()
