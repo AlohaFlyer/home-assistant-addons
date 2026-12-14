@@ -31,7 +31,12 @@ from playwright.sync_api import sync_playwright
 import rules as R
 import web
 import far as FAR
-from pot import PAIRING_RE, LEG_FULL_RE, LEG_FLT_RE, crew_seat, schedule_items, parse_schedule_desktop, parse_legs, parse_cm_schedule, inflight_at, crew_ids, with_ids, parse_alert_email, fit_tag, hours, parse_crew, pickup_diff, pickup_pickers, pickup_result, layout_still_parses, parse_schedule, row_date, BLOCK_HINTS, detail_url, parse_detail, soft_time, bcid, bcid_after, bcid_key, classify, CLOSE_IN_RE, close_in_folders, pick_close_in, trade_pages, header_fingerprint, is_pot_page, parse_pot, pot_links, visible_text
+from pot import (
+    PAIRING_RE, LEG_FULL_RE, LEG_FLT_RE, crew_seat, schedule_items, parse_schedule_desktop, parse_legs,
+    parse_cm_schedule, inflight_at, crew_ids, with_ids, parse_alert_email, fit_tag, hours, parse_crew, pickup_diff,
+    pickup_pickers, pickup_result, layout_still_parses, parse_schedule, BLOCK_HINTS, detail_url, parse_detail,
+    soft_time, bcid, bcid_after, bcid_key, classify, CLOSE_IN_RE, close_in_folders, pick_close_in, trade_pages,
+    header_fingerprint, is_pot_page, parse_pot, pot_links, visible_text)
 from store import PICKERS_V, Store, by_parts
 import tradeboard as TB
 import swap as SW
@@ -43,6 +48,7 @@ import charter as CH
 import versions as VER
 from pot import LAYOVER_MIN_H, leg_shift as pot_leg_shift
 from pot import link_bcids, pot_month_check  # 1.8.1
+from pot import row_date as pot_row_date  # 1.8.5 (t): row_date() below gives it the HST day
 import pdfs as PDF
 import recall as RC
 import ccr as CCR
@@ -74,7 +80,7 @@ import pdbshare as PS
 import mirror as MR  # 1.8.0: the FLICA mirror (ingress page flica)
 import opendays as OD  # 1.8.4: the pot alerts' open days filter
 
-VERSION = "1.8.4"
+VERSION = "1.8.5"
 BASE = "https://ha2.flica.net"
 DATA = os.environ.get("FLIGHT_WATCHER_DATA", "/data")
 STATE_FILE = f"{DATA}/state.json"
@@ -215,6 +221,14 @@ def local_now():
     """0.4.5: wall-clock time in Honolulu. The container runs UTC, so after 14:00 HST datetime.now()
     is already tomorrow (that pruned today's blocked day and skewed month rollover)."""
     return datetime.now(HST).replace(tzinfo=None)
+
+
+def row_date(s, today=None):
+    """1.8.5 (t): pot.row_date ('12Nov' -> the date, its year the one near today) with today the Watcher's own HST day
+    (local_now) when the caller gives none. pot.row_date's own default is date.today(), the container's UTC day: from
+    14:00 HST on a month's last day it is already next month, so a trip of two months back read as next year's
+    (_span, schedule_fit and the pickup check's 'started' test, which compares it with local_now's day)."""
+    return pot_row_date(s, today or local_now().date())
 
 
 # ---------------------------------------------------------------- state
@@ -833,6 +847,8 @@ def settings_cmd(payload):
             log.info("settings: date of hire not saved: %s", type(e).__name__)
             publish_settings(creds=cur, result="refused: the date of hire could not be saved; nothing was saved")
             return False
+    if fl_saved:  # 1.8.5 (g4): a FLICA credentials save starts the unrecognised pot page's back-off again
+        pot_rearm_reset("FLICA details saved in Settings", retime=True)
     if not changed:
         again = ct_saved and crewtrac_lift()  # 1.6.1: the same CrewTrac details saved again: one more try
         fl_again = fl_saved and flica_lift()  # 1.6.2 review: the same for FLICA details FLICA refused
@@ -1874,10 +1890,10 @@ GATE_CHECK_TOKENS = 3  # a check starts once this many loads fit the budget (it 
 
 def check_tokens():
     """1.6.2 review: the loads the next check needs whatever happens (its open time pages, or the discovery's main menu
-    and mobile pot; the schedule read when due; one more): it starts only once they fit, so it never waits inside."""
+    and mobile pot; the schedule read when due; one more): it starts only once they fit, so it never waits inside.
+    1.8.5 (g6): the close-in folders it reads (close_in_n: the next period's too on a bid period's last day)."""
     n = len(S.get("pot_urls") or {}) or 2
-    if (S.get("close_in") or {}).get("bcid"):
-        n += 1
+    n += close_in_n()
     try:
         # 1.8.2: a stale mark that forces a read (review: only one that would, never one already forced or waiting)
         if schedule_due(FLAGS.get("full") or sched_stale_force(dry=True)):
@@ -2030,17 +2046,31 @@ OPT_WAIT_LOG_S = 1800  # a read that waits for room in a pilot's budget says so 
 OPT_WAIT_LOGGED = {}
 
 
+def close_in_n():
+    """1.8.5 (g6): the close-in folders a check reads: today's bid period's once its BCID is known and, on a bid
+    period's last day (HST), the next period's once its BCID is known (close_in_next_pick; Ryan's yes of Dec 13, 2026:
+    one more FLICA load a check, that day only). Counted wherever the close-in folder is (pot_pages, close_in_h,
+    check_tokens, opt_cap, host_pace_s), so a pilot's pace keeps his 100 loads an hour with it. No FLICA load."""
+    n = 1 if (S.get("close_in") or {}).get("bcid") else 0
+    try:
+        nb = close_in_next_pick()[0]
+    except Exception:  # noqa: BLE001 (close_in_check's read of it would fail the same way: nothing is read)
+        nb = None
+    return n + (1 if nb else 0)
+
+
 def close_in_h():
     """1.6.2 review: the close-in folder's FLICA loads an hour that a hunt costs whatever its pace: hunting reads it at
     most every CLOSE_IN_READ_S (FW-0035, about 12 an hour), not on every check. 0 when its BCID is not known, and in
-    normal mode (every check reads it then: pot_pages counts it)."""
-    return 3600.0 / CLOSE_IN_READ_S if FLAGS.get("hunt") and (S.get("close_in") or {}).get("bcid") else 0.0
+    normal mode (every check reads it then: pot_pages counts it). 1.8.5 (g6): each folder read (close_in_n): 24 an hour
+    on a bid period's last day once the next period's folder is known."""
+    return 3600.0 / CLOSE_IN_READ_S * close_in_n() if FLAGS.get("hunt") else 0.0
 
 
 def pot_pages():
     """The open time pages every check loads: the pot months (2 until they are found) and, in normal mode, the close-in
-    folder (hunting, it is an hourly cost instead: close_in_h)."""
-    ci = 1 if (S.get("close_in") or {}).get("bcid") and not FLAGS.get("hunt") else 0
+    folder (hunting, it is an hourly cost instead: close_in_h). 1.8.5 (g6): each close-in folder read (close_in_n)."""
+    ci = close_in_n() if not FLAGS.get("hunt") else 0
     return (len(S.get("pot_urls") or {}) or 2) + ci
 
 
@@ -2096,7 +2126,10 @@ def host_pace_s():
     the close-in folder (2 pages a check) 21.9 s, under every normal setting. 0 on a pilot (budget_pace_s is his)."""
     if GATE.budget:
         return 0.0
-    room = host_share_h() - 4 * SCHED_TRIES_PER_READ - GATE_CHECK_TOKENS - ADMIN_OPT_RESERVE_H
+    # 1.8.5 (g6): ADMIN_OPT_RESERVE_H counts one close-in folder's reads while hunting (12); the next period's on a
+    # bid period's last day (close_in_h: 24) is counted on top, never taken from his other reads' room
+    extra = max(0.0, close_in_h() - 3600.0 / CLOSE_IN_READ_S)
+    room = host_share_h() - 4 * SCHED_TRIES_PER_READ - GATE_CHECK_TOKENS - ADMIN_OPT_RESERVE_H - extra
     return pot_pages() * 3600.0 / max(1.0, room)
 
 
@@ -2201,7 +2234,7 @@ def opt_cap():
     if not GATE.budget:
         return None
     every = check_every_s()
-    pot = pot_pages() * 3600.0 / every + min(close_in_h(), 3600.0 / every)
+    pot = pot_pages() * 3600.0 / every + min(close_in_h(), close_in_n() * 3600.0 / every)  # 1.8.5 (g6): each folder
     return max(0, GATE.budget - int(round(pot)) - 2 * SCHED_TRIES_PER_READ - GATE_CHECK_TOKENS)
 
 
@@ -2292,18 +2325,29 @@ def read_guard(fn, *a, default=None, optional=False, **k):
     return res
 
 
-def set_machine(state, note=""):
+def set_machine(state, note="", quiet=False, alert=False):
+    """1.8.5 (g4): quiet, no portal event (nor ntfy) for this move: the re-stop of an unrecognised open time page
+    after its self re-arm (pot_unrec_stop), whose first stop alerted the pilot already. 1.8.5 (g4): alert, the
+    portal event (and ntfy) though the state stays the same: a new stop of another kind under it (a CAPTCHA/MFA page
+    at that self re-arm's login, try_login); and a stop whose note is not that stop's ends its self re-arm
+    (pot_rearm_drop). 1.8.5 (g4): an alert is a new occurrence of the state: it gets its own since, so its event has
+    a new id (portal.event_id hashes since) and ntfy's dedupe (one push per kind and id a day) never drops it."""
     moved = S.get("machine") != state
     if moved:
         log.info("state %s -> %s %s", S.get("machine"), state, note)
-    if S.get("machine") != state or not S.get("since"):
+    elif alert:
+        log.info("state %s again (a new stop) %s", state, note)
+    if moved or alert or not S.get("since"):
         S["since"] = now_iso()
     S["machine"] = state
     S["note"] = note
+    if str(state).startswith("stopped") and not pot_unrec_note_is(note):
+        pot_rearm_drop(note)
     save_state(S)
     pub("state", state)
     pub("state_attr", state_attrs(note))
-    if moved and EXPORT["on"] and ROLES.machine_event(state):  # 1.6.0 (FW-0061): one portal event per new state
+    # 1.6.0 (FW-0061): one portal event per new state; 1.8.5 (g4): none when quiet, one when alert
+    if (moved or alert) and not quiet and EXPORT["on"] and ROLES.machine_event(state):
         portal_event(ROLES.machine_event(state), {"state": state, "since": S["since"]})
 
 
@@ -3200,7 +3244,7 @@ def flica_refused_note(at):
 _NOT_REARM = object()
 
 
-def try_login(fl, reason, rearm=_NOT_REARM):
+def try_login(fl, reason, rearm=_NOT_REARM, self_rearm=False):
     """Single attempt. Parks the watcher on anything but success. 1.7.4 review: the login's time is saved before it
     starts, so one cut short (a restart) still counts for the login floor; the one more try a save gave (FL_AGAIN)
     is this login. 1.7.5 review: rearm, the rearm_note of the Re-arm this login is (rearm_claim): Pause turned on
@@ -3208,7 +3252,12 @@ def try_login(fl, reason, rearm=_NOT_REARM):
     second review: Pause on while the login page waits in the gate (a pilot's budget, the host's cap, the pacing) gives
     that login up too, whatever asked for it (login_given_up), and the time is saved again once that page passes the
     gate (login_reached), so the floor counts from when FLICA is reached. 1.7.5 third review: and once more at the
-    login's end, as its submit can wait in the gate for the budget too: the floor counts from its last FLICA load."""
+    login's end, as its submit can wait in the gate for the budget too: the floor counts from its last FLICA load.
+    1.8.5 (g4): self_rearm, the self re-arm of an unrecognised open time page's stop (pot_rearm_login): a
+    CAPTCHA/MFA/password page there is a new stop under the same state, so it alerts the pilot (set_machine alert) and
+    stays permanent; a login error (fl.login_error: a load error, no login form) puts the stop back on its back-off
+    (pot_rearm_retry) instead of stopped_login_failed. FLICA refusing the details stays as it is (never retried
+    unattended: an account lockout)."""
     prev = {k: S[k] for k in ("login_ts", FL_AGAIN) if k in S}
     S["login_ts"] = time.time()
     S.pop(FL_AGAIN, None)
@@ -3236,7 +3285,9 @@ def try_login(fl, reason, rearm=_NOT_REARM):
         return True
     pub("session", "OFF")
     if res == "blocked":
-        set_machine("stopped_unexpected", "FLICA asked for captcha/MFA/password change during login")
+        set_machine("stopped_unexpected", "FLICA asked for captcha/MFA/password change during login", alert=self_rearm)
+    elif self_rearm and getattr(fl, "login_error", None):  # 1.8.5 (g4): a load error, no refusal: back off
+        pot_rearm_retry(fl.login_error)
     elif is_pilot() and not getattr(fl, "login_error", None):  # the form came back: FLICA refused these details
         at = time.time()
         try:
@@ -3339,7 +3390,7 @@ def enrich(fl, ev):
     """One read-only GET of the pairing's mobile detail page: captain name, block, credit,
     soft time (credit minus block). Never clicks or submits. Failure leaves the row as is."""
     try:
-        url = detail_url(ev)
+        url = detail_url(ev, local_now().date())  # 1.8.5 (t): the year from the Watcher's HST day, not the UTC day
         if url and not (SUB.safe_get(url) and SM.safe_get(url)):
             log.info("detail %s: url refused by safe_get, skipped", ev.get("pairing"))
             url = None
@@ -6715,16 +6766,17 @@ DETAIL_FIELDS = ("captain", "report", "blk", "tafb", "soft", "turn", "route", "o
 DETAIL_MAX_PER_CHECK = 8
 
 
-def pot_details(fl, pot, full=False):
+def pot_details(fl, pot, full=False, loads=True):
     """Captain, check-in, block, TAFB and soft time on EVERY pot row (not only new ones), so the
     dashboard table can show them. One read-only detail GET per pairing, cached until the pairing
     leaves the pot; at most 8 new ones per check, 1.5-3.5 s apart. Fit is re-tagged every check
-    because the schedule can change."""
+    because the schedule can change. 1.8.5 (g6): loads False (the next period's close-in folder on its eve): the
+    details on hand only, no FLICA load."""
     cache = S.setdefault("details", {})
     fetched, left_out = 0, False
     for k, row in pot.items():
         stale = k in cache and ("crew" not in cache[k] or "duties" not in cache[k])  # cached before 0.4.0 / FW-0039: re-read once
-        if ((k not in cache or stale or full) and fetched < (FULL_MAX if full else DETAIL_MAX_PER_CHECK)
+        if (loads and (k not in cache or stale or full) and fetched < (FULL_MAX if full else DETAIL_MAX_PER_CHECK)
                 and BRK.allow("pairing") and not left_out):  # 1.6.2: while pairing pages are stopped no empty detail is cached
             if fetched:
                 time.sleep(random.uniform(1.5, 3.5))
@@ -6763,8 +6815,12 @@ SCHED_FORCED = {"used": False}  # 1.6.1: one forced read per start (first pass, 
 
 def schedule_due(force, now=None):
     """1.6.1: may schedule_check read now. While reads fail, only the back-off's due time (or the first forced read
-    of this start) lets one through; otherwise as before: forced, or SCHED_GAP_S after the last read."""
+    of this start) lets one through; otherwise as before: forced, or SCHED_GAP_S after the last read. 1.8.5 (g5): a
+    read that met a lost or killed session (sched_session_lost) is due at the first check after the login, forced or
+    not, back-off or not (S sched_lost_at, cleared when a read starts)."""
     now = time.time() if now is None else now
+    if S.get("sched_lost_at"):
+        return True
     if int(S.get("sched_fail") or 0):
         if now >= float(S.get("sched_next_at") or 0):
             return True
@@ -6792,13 +6848,65 @@ def schedule_failed(seen, why=(), paths=(), month=None):
     publish_schedule()
 
 
-def sched_status(why, tries):
+def sched_status(why, tries, nxt=None):
     """1.6.2: S['sched_status'] for a read that accepted nothing: the reason in words (no URL, no employee number),
-    when, and when the next read is due (HST clock times for the card)."""
-    nxt = float(S.get("sched_next_at") or 0)
+    when, and when the next read is due (HST clock times for the card). 1.8.5 (g5): nxt 0 for none (a lost session:
+    the read is due after the login, not at the back-off's due time, which may have passed)."""
+    nxt = float(S.get("sched_next_at") or 0) if nxt is None else nxt
     S["sched_status"] = {"ok": False, "why": why[:300], "at": now_iso(), "at_hst": hst_hm(time.time()),
                          "next_try": datetime.fromtimestamp(nxt, timezone.utc).isoformat() if nxt else "",
                          "next_hst": hst_hm(nxt) if nxt else "", "tries": tries}
+
+
+# 1.8.5 (g5): sched_session_lost's kinds, in words for the log and the card (what FLICA showed, what comes next)
+SCHED_LOST_WORDS = {"lost": ("FLICA session lost", "logging in again"),
+                    "expired": ("session expired page", "logging in again"),
+                    "killed": ("killed page (a FLICA login elsewhere)", "the Watcher yields")}
+
+
+def sched_lost_trusted():
+    """1.8.5 (g5): (review r2) the schedule read's lost session (FLICA's session lost text on the mobile schedule, or an
+    expired page) ends the check only when no login was asked for since the last good check (S relogin_streak 0, which
+    only the end of a good check and Re-arm reset). So the schedule read only ever starts a run of logins and never
+    extends one: the same page again right after the login it asked for is read the way it was before 1.8.5, a failed
+    read (FW-0069: FLICA prints that text on a live session too), and the open time pot page decides. The main loop's
+    park after 6 logins in a row is never reached through the schedule read."""
+    try:
+        return int(S.get("relogin_streak") or 0) == 0
+    except (TypeError, ValueError):
+        return True
+
+
+def sched_session_lost(label, url, seen, tries, month, mark, kind="lost"):
+    """1.8.5 (g5): the read met a session that is gone: FLICA's session lost page on the mobile schedule
+    (SESSION_LOST_TXT, kind 'lost'), or (review r4) an expired or killed page on either path, which end every other read
+    too. Like the open time pot's (1.7.6): no failed read (sched_fail and its back-off as they were) and nothing against
+    the path's breaker, and no more page is loaded on that session. (review r1) The read did not happen, so it is due at
+    the first check after the login (S sched_lost_at: schedule_due), forced or not; the read before stays the read
+    before (sched_checked_at, read_at_prev), and every stale mark but a stamp mark goes back unforced (the current
+    month's, which this read was to serve, and the later month's its spare load was to serve: a refresh press, a
+    trigger, Check now), so each forces its read again; a login (or the yield) comes between, so it never loops. (review r3) No 'next try' on
+    the card (the back-off's due time may have passed). Returns 'needs_login' ('killed' for a killed page): check() ends
+    and the main loop logs in again (or yields)."""
+    said, then = SCHED_LOST_WORDS.get(kind, SCHED_LOST_WORDS["lost"])
+    seen.append(f"{sched_label(url)}: {said}")
+    S["sched_checked_at"] = float(SCHED_READ.get("prev_at") or 0)
+    S["sched_lost_at"] = time.time()
+    marks = sched_stale()
+    if isinstance(mark, dict):
+        marks[month] = dict(mark)
+    for v in marks.values():
+        # 1.8.5 (review): a stamp mark (SCHED_STAMP_WHY) is never forced on its own (stamp_marks), so it stays as it is:
+        # un-forced, it would force one more read of its month after the login (2 FLICA loads) when another month
+        # (a late one, a trigger's) took that read's spare load
+        if isinstance(v, dict) and v.get("why") != SCHED_STAMP_WHY:
+            v["forced"] = False
+    log.info("schedule read: %s (%d tries: %s); %s, the read is due after the login", said, tries, "; ".join(seen),
+             then)
+    sched_status(f"{label}: {said}; {then}", tries, nxt=0)
+    save_state(S)
+    publish_schedule()
+    return "killed" if kind == "killed" else "needs_login"
 
 
 LEFTMENU = f"{BASE}/online/leftmenu.cgi?whosepage=Crewmember"
@@ -6856,6 +6964,8 @@ SCHED_STAMP_WHY = "FLICA's schedule stamp moved"  # the why of 1.8.1's stamp rul
 # the read's SCHED_TRIES_PER_READ, never a load of its own. Past months keep their own cadence (a trade moves no past
 # day). 1.8.2 (merge): the rule is one more early re-read signal: stamp_marks marks such a month (S sched_stale), so it
 # takes the read's spare load first (other_months_order, totals_first), and it never forces a read of its own.
+# 1.8.5 (g2): first after a month that already waited a read past its freshness (the closed month's daily read), so
+# a stamp that moves on every read never holds that month back.
 def flica_stamp(s):
     """FLICA's "Last Updated" stamp ('Nov 23, 2026 05:37:39', HST) as a naive datetime, or None."""
     t = re.sub(r"\s+", " ", str(s or "").strip())
@@ -6897,11 +7007,13 @@ def stamp_marks(cur_month):
     since that month's read: its cur_stamp; not while it backs off after a failed read) is marked stale (S
     sched_stale, why SCHED_STAMP_WHY, one log line), so it takes this read's spare load first (other_months_order;
     totals_first: a marked month), after a month a trigger, Check now or the refresh button marked (the read such a
-    mark forced serves that month: merge review M1). Its read keeps the new cur_stamp, so one read per stamp change;
-    a month whose read failed is marked again only once its back-off is over. The mark never forces a read of its own
-    (forced True: sched_stale_force leaves it, defer_mark does not force it again), so its load is always inside a
-    read's SCHED_TRIES_PER_READ (a read with no load left: the next due read). A month with a mark already keeps that
-    one; the 5 min trigger gap does not apply (the stamp is its own limit). Returns the months marked; never raises."""
+    mark forced serves that month: merge review M1) and, 1.8.5 (g2), after a month that already waited a read past
+    its freshness (other_month_late: the closed month's daily read), so it waits one read at most. Its read keeps the
+    new cur_stamp, so one read per stamp change; a month whose read failed is marked again only once its back-off is
+    over. The mark never forces a read of its own (forced True: sched_stale_force leaves it, defer_mark does not force
+    it again), so its load is always inside a read's SCHED_TRIES_PER_READ (a read with no load left: the next due
+    read). A month with a mark already keeps that one; the 5 min trigger gap does not apply (the stamp is its own
+    limit). Returns the months marked; never raises."""
     try:
         marks, out = sched_stale(), []
         order = other_months_order(kept_bds(), cur_month)
@@ -7119,11 +7231,12 @@ def other_month_late(mon, cur_month, store=None, now=None):
 
 
 def other_months_order(bds, cur_month, store=None):
-    """1.8.2 (S1): the listed months other than cur_month in the order a read loads them: a month marked stale first
-    (1.8.2 merge: a month only FLICA's stamp marked after one a trigger, Check now or the refresh button marked); then a
-    month that already waited a read past its freshness (overdue by SCHED_FUTURE_FRESH_S or more: a future month
-    first, then the most overdue), so the closed month is read once a day although the next month is due on every
-    read, and never before a next month that already waited a read; then the future months (nearest first), then the
+    """1.8.2 (S1): the listed months other than cur_month in the order a read loads them: a month a trigger, Check now
+    or the refresh button marked stale first; then a month that already waited a read past its freshness (overdue by
+    SCHED_FUTURE_FRESH_S or more: a future month first, then the most overdue), so the closed month is read once a day
+    although the next month is due on every read, and never before a next month that already waited a read; 1.8.5
+    (g2): such a late month also goes before a month only FLICA's stamp marked (stamp_marks), which comes next, so a
+    stamp that moves on every read never starves the closed month; then the future months (nearest first), then the
     past ones (latest first). A month whose last read failed goes after those that did not, so one failing month never
     holds the others back, but only until it waited one read past its back-off: then it is ordered like the others, so
     a failing closed month is tried once per back-off step. Only months the schedule keeps (the latest three of those
@@ -7151,7 +7264,12 @@ def other_months_order(bds, cur_month, store=None):
         # 1.8.2 (merge review M1): a stamp mark (stamp_marks) after a trigger's, a press's or Check now's, so the
         # read a press or a trigger forced loads that month (December took it and the pressed month waited 30 min)
         mk = stale.get(m)
-        mark = (1 if isinstance(mk, dict) and mk.get("why") == SCHED_STAMP_WHY else 0) if m in stale else 2
+        stamp = m in stale and isinstance(mk, dict) and mk.get("why") == SCHED_STAMP_WHY
+        # 1.8.5 (g2): a month that already waited a read past its freshness (late; not one whose read just failed)
+        # goes before a stamp mark. FLICA's stamp moved every 1 to 2 h live, each move marked January, and the mark
+        # ranked first took every spare load: the closed November (fresh 24 h) went 47 h unread. The stamp-moved
+        # month is still read early otherwise, and waits one read at most when a late month takes the load.
+        mark = 0 if m in stale and not stamp else 1 if late and not failed else 2 if stamp else 3
         return (mark, 1 if failed else 0, 0 if late else 1, 0 if m > cur_month else 1,
                 -over if late else 0, n if m > cur_month else -n)
     return sorted(mons, key=rank)
@@ -7377,7 +7495,8 @@ def sched_change(old, s, read_at):
     the moves trade_check decides one quiet read later and pushes once (sched_moves_record). A month's first read (no
     copy on file) is no change. 1.8.2 (G1A-1): a change another month's page already reported (a trip on both pages,
     sched_seen) is left out of this one's event and moves; a read whose only changes are such is no change. 1.8.2
-    (G1A-2): the read is noted for its month (note_month_read). True when it changed."""
+    (G1A-2): the read is noted for its month (note_month_read). 1.8.5 (g3): a read whose trip set is the same as the
+    copy's (only the order of the rows differs, or a row is given twice) is no change. True when it changed."""
     note_month_read(s["month"], read_at)
     if not isinstance(old, dict) or not old:
         return False
@@ -7385,6 +7504,8 @@ def sched_change(old, s, read_at):
     if [(i["trip"], i["start"]) for i in was] == [(i["trip"], i["start"]) for i in now]:
         return False
     a, b = {i["trip"] + " " + i["start"] for i in was}, {i["trip"] + " " + i["start"] for i in now}
+    if a == b:  # 1.8.5 (g3): a reorder or a duplicated row: no 'SCHEDULE changed', no event (a false push), no moves
+        return False
     same = old.get("src") == s.get("src")  # the same page read twice (1.6.2: Schedule Lookup each time counts too)
     try:
         told, moved = sched_seen(s["month"], a - b, b - a, read_at, same)
@@ -7396,7 +7517,7 @@ def sched_change(old, s, read_at):
                  ", ".join(sorted(told)))
     ev = {"month": s["month"], "updated": s.get("updated", ""), "added": sorted(b - a - told),
           "removed": sorted(a - b - told), "totals": s.get("totals") or {}}
-    changed = bool(ev["added"] or ev["removed"]) or a == b  # 1.8.2 (G1A-1): not when another page told it all
+    changed = bool(ev["added"] or ev["removed"])  # 1.8.2 (G1A-1): not when another page told it all
     if changed:
         log.info("SCHEDULE changed %s", ev)
         pub("event/schedule_changed", ev, retain=False)
@@ -7919,12 +8040,15 @@ def publish_schedule(updated=None, source=None):
 def schedule_check(fl, force=False):
     """Read only: the pilot's current month (1.6.2: at most SCHED_TRIES_PER_READ loads, sched_cands' order), publish
     sensor.<prefix>_schedule and an event when trips change. A page for another month is refused (a rollover never
-    keeps last month as this one). Never stops the pot watch."""
+    keeps last month as this one). 1.8.5 (g5): 'needs_login' when the read met FLICA's session lost page on the
+    mobile schedule or an expired page, 'killed' for a killed page (sched_session_lost): check() ends there and logs
+    in again (or yields). It never stops the pot watch for long: a lost or expired page ends a check only when no
+    login was asked for since the last good check (sched_lost_trusted)."""
     if not schedule_due(force):
-        return
+        return None
     SCHED_READ.update(left=SCHED_TRIES_PER_READ, lookup_ok=False, lookup_failed=False)  # 1.6.2 review: all loads
     try:
-        _schedule_read(fl, force)
+        return _schedule_read(fl, force)
     finally:
         SCHED_READ.update(left=None, lookup_ok=False, lookup_failed=False, prev_at=0)
 
@@ -7950,6 +8074,7 @@ def _schedule_read(fl, force):
     except (TypeError, ValueError):
         SCHED_READ["prev_at"] = 0
     S["sched_checked_at"] = time.time()
+    S.pop("sched_lost_at", None)  # 1.8.5 (g5): (review r1) the read a lost session asked for is this one
     store = S.setdefault("schedule", {})
     cur_month = sched_month()  # 1.8.2 (LIVE-10): the bid month of today (Dec 1 is November's), not the calendar's
     cur_mark = sched_stale().pop(cur_month, None)  # 1.8.2: a mark for the current month (refresh, Check now) is served
@@ -8043,6 +8168,11 @@ def _schedule_read(fl, force):
             bfail(path, f"{label}: load error ({type(e).__name__})")
             continue
         kind = classify(html)
+        if kind == "killed" or (kind == "expired" and sched_lost_trusted()):
+            # 1.8.5 (g5): (review r4) FLICA ended the session (his own login elsewhere, or expired): the read ends as
+            # every other read does on these pages, with no more load on that session and nothing against the path
+            # (a killed page met here counted against the mobile path's breaker, which no good read closes)
+            return sched_session_lost(label, url, seen, tries, cur_month, cur_mark, kind)
         if kind != "ok":
             seen.append(f"{sched_label(url)}: {kind}")
             why.append(f"{label}: {'a CAPTCHA page (never answered)' if kind == 'captcha' else kind + ' page'}")
@@ -8061,6 +8191,15 @@ def _schedule_read(fl, force):
             sp = parse_schedule(html)
         if not sp:
             text = visible_text(html)
+            if path == "schedule" and SESSION_LOST_TXT in text and sched_lost_trusted():
+                # 1.8.5 (g5): FLICA dropped the session (Ryan's log, Dec 10 to 13: about every 6 h). On the mobile
+                # schedule, a mobile page as the open time pot is, its "application error initializesessiondata()
+                # failed" is a lost session (1.7.6, t1301): it counted as "not a schedule page" before, and as that
+                # path is loaded only when Schedule Lookup fails, no good read ever closed its breaker (the 3rd drop
+                # stopped it 30 min, each later one at once, up to 6 h). On Schedule Lookup the same text stays a
+                # failed read (FW-0069: a hidden lookup prints it on a live session). (review r2) The same page again
+                # right after the login it asked for is a failed read, as before (sched_lost_trusted)
+                return sched_session_lost(label, url, seen, tries, cur_month, cur_mark)
             said = next((h for h in SCHED_REFUSED if h in text), "")
             seen.append(f"{sched_label(url)}: {text[:120]}")
             why.append(f"{label}: FLICA answered '{said}'" if said else f"{label}: not a schedule page")
@@ -8389,6 +8528,12 @@ CLOSE_IN_RECHECK_S = 86400  # once a day once it is (a new bid period can bring 
 CLOSE_IN_BAD_MAX = 3  # reads that are not its open time page before its BCID is dropped
 CLOSE_IN_READ_S = 300  # FW-0035: hunting, the close-in page is read at most every 5 min (about 12 loads an hour; every check otherwise)
 CLOSE_IN_LAST = {"bcid": None, "at": 0.0, "rows": {}}  # its last good read in this process (the rows between reads)
+# 1.8.5 (g6): the next bid period's close-in folder on a bid period's last day (HST; audit R4A-3, Ryan's yes of Dec 13,
+# 2026: one more FLICA page load a check, that day only). S close_in_next {period, bcid, how, verified, verified_at,
+# bad, baseline, rest}; its last good read in this process; the keys of its rows this check (close_in_check).
+CLOSE_IN_NEXT_REST_S = 3600  # 1.8.5 (g6): a next folder that read CLOSE_IN_BAD_MAX times as no open time page rests
+CLOSE_IN_NEXT_LAST = {"bcid": None, "at": 0.0, "rows": {}}
+CLOSE_IN_EVE = {"keys": set()}
 SESSION_LOST_TXT = "initializesessiondata() failed"  # 1.7.6 (t1301): FLICA's page when the session is gone
 STOP_KINDS = ("killed", "expired", "blocked")  # pages that end the pass (classify())
 
@@ -8401,14 +8546,61 @@ def _regular_bcids():
     return {x for x in (bcid(u) for u in (S.get("pot_urls") or {}).values()) if x}
 
 
+def _close_in_suffix(month):
+    """1.8.5 (g6): the BCID last part of a bid month's folders ('153' for December 2026): its pot page's watched BCID,
+    else its pick (learned, a menu's, or derived). No FLICA load."""
+    b = bcid((S.get("pot_urls") or {}).get(month) or "") or pot_pick(month)[0]
+    return b.split(".")[-1] if b else ""
+
+
 def _close_in_periods():
     """1.8.2 (POT-11, R4A-1): the bid period the close-in folder is of, as BCID last parts ({'152'}): today's
     (this_month_key: Dec 1 is still November's), whatever the Pot month select, since trips under 16 h to report are of
     today's bid period (on Next month the pot read is December's, yet the close-in trips are November's). From this
     month's pot BCID: its watched page's, else its pick. The state on hand only: no FLICA load."""
+    suf = _close_in_suffix(this_month_key())
+    return {suf} if suf else set()
+
+
+def close_in_eve():
+    """1.8.5 (g6): (today's bid month, the next one) on a bid period's last day (HST; bid_bounds: Dec 1 is November's,
+    Dec 31 December's), else None. No FLICA load."""
     this = this_month_key()
-    b = bcid((S.get("pot_urls") or {}).get(this) or "") or pot_pick(this)[0]
-    return {b.split(".")[-1]} if b else set()
+    try:
+        last = str(bid_bounds(this)[1])[:10]
+    except Exception:  # noqa: BLE001 (no edge known: no extra read)
+        return None
+    return (this, month_add(this, 1)) if local_now().date().isoformat() == last else None
+
+
+def close_in_next_pick():
+    """1.8.5 (g6): (BCID, how) of the next bid period's close-in folder on a bid period's last day (close_in_eve), else
+    (None, ''). In pot_pick's order: named by a menu or pot page read anyway for that period (S close_in_named,
+    close_in_scan), else learned (its page already read as an open time page of the pilot's category, S
+    close_in_next), else derived +1 from today's trusted folder (008.153 -> 008.154). Never a regular pot's, the next
+    month's pot pick or today's close-in folder; a BCID resting after CLOSE_IN_BAD_MAX bad reads is skipped. 1.8.5
+    (g6): review R1: the menu's name first, so a menu that names the period's folder later on its eve replaces a
+    guess already read (its first read is its baseline), never a guess kept while the named folder goes unread. No
+    FLICA load."""
+    edge = close_in_eve()
+    if not edge:
+        return None, ""
+    this, nxt = edge
+    st = S.get("close_in_next") if isinstance(S.get("close_in_next"), dict) else {}
+    st = st if st.get("period") == nxt else {}
+    rest = st.get("rest") if isinstance(st.get("rest"), dict) else {}
+    taken = _regular_bcids() | {pot_pick(nxt)[0], (S.get("close_in") or {}).get("bcid")}
+    named = (S.get("close_in_named") or {}).get(_close_in_suffix(nxt))
+    ci, derived = str(S.get("close_in_bcid") or ""), None
+    trusted = (S.get("close_in") or {}).get("verified") and re.fullmatch(r"\d{3}\.\d{1,4}", ci)
+    if trusted and ci.split(".")[-1] in _close_in_periods():  # today's folder, of today's bid period
+        pre, suf = ci.split(".")
+        derived = f"{pre}.{int(suf) + 1:0{len(suf)}d}"
+    now = time.time()
+    for b, how in ((named, "menu"), (st.get("bcid") if st.get("verified") else None, "learned"), (derived, "derived")):
+        if b and b not in taken and not (_num(rest.get(b)) and now < rest[b]):
+            return b, how
+    return None, ""
 
 
 def close_in_scan(html, via):
@@ -8421,6 +8613,13 @@ def close_in_scan(html, via):
         ci = S.get("close_in") or {}
         ex = reg | {f"001.{b.split('.')[-1]}" for b in reg} | set(ci.get("rejected") or [])  # 001.n: Tradeboard
         found = close_in_folders(html, ex)
+        named = S.get("close_in_named") if isinstance(S.get("close_in_named"), dict) else {}
+        S["close_in_named"], seen = named, {}  # 1.8.5 (g6): each period's folder named, for its eve's read
+        for f in found:
+            seen.setdefault(f["bcid"].split(".")[-1], f["bcid"])  # this page's first one of a period
+        named.update(seen)
+        for k in sorted(named, key=lambda x: int(x) if str(x).isdigit() else 0)[:-6]:
+            named.pop(k, None)  # the last 6 bid periods' names only
         per = _close_in_periods()  # 1.8.2 (R4A-1): today's bid period, never the watched pots' (Next month)
         b = pick_close_in(found, per)
     except Exception as e:
@@ -8435,8 +8634,8 @@ def close_in_scan(html, via):
     if ci.get("bcid") != b:
         log.info("close-in folder found on the %s: BCID %s ('%s'); its open time page is read next, GET only", via, b,
                  next(f["text"] for f in found if f["bcid"] == b))
-        for k in ("verified", "verified_at", "bad", "baseline"):  # a new folder: its own baseline, no alert storm
-            ci.pop(k, None)
+        for k in ("verified", "verified_at", "bad", "baseline", "eve_guess"):  # a new folder: its own baseline
+            ci.pop(k, None)  # (no alert storm); 1.8.5 (g6): a folder named is no guess
         ci.update(bcid=b, via=via, found_at=now_iso())
         S["close_in_bcid"] = None  # drafts and the request list wait for its page to read
     return b
@@ -8477,10 +8676,12 @@ def close_in_menu_read(fl):
     does not name the folder is logged and kept privately (CAPTURE_DIR/menu_closein.html, session token masked) so
     its shape can be checked. FW-0064: the same menu is scanned for a crew-to-crew trades page (trade_pages_scan, never
     followed). Returns (the BCID found or None, kind): kind is 'ok', or 'killed' / 'expired' / 'blocked' when a menu
-    page said so (the caller ends the pass as the pot loop does)."""
+    page said so (the caller ends the pass as the pot loop does). 1.8.5 (g6): review R1: a folder taken over from its
+    eve's read as a guess (S close_in eve_guess, _close_in_roll) is not settled until a menu page reads."""
     ci = S.setdefault("close_in", {})
     periods = _close_in_periods()  # 1.8.2 (R4A-1): today's bid period, whatever the Pot month select
     settled = ci.get("verified") and (not periods or ci["bcid"].split(".")[-1] in periods)  # a new bid period: look again
+    settled = settled and not ci.get("eve_guess")  # 1.8.5 (g6): review R1
     if time.time() - ci.get("menu_at", 0) < (CLOSE_IN_RECHECK_S if settled else CLOSE_IN_GAP_S):
         return None, "ok"
     ci["menu_at"] = time.time()
@@ -8502,6 +8703,7 @@ def close_in_menu_read(fl):
                 stop = kind
                 break
             continue
+        ci.pop("eve_guess", None)  # 1.8.5 (g6): review R1: a menu read: what it names (or not) settles the guess
         trade_pages_scan(html, how)  # FW-0064: a page listing crew-to-crew trades, if the menu names one
         b = close_in_scan(html, how)
         if b:
@@ -8521,18 +8723,121 @@ def close_in_menu_read(fl):
     return None, stop
 
 
-def _close_in_cached(regular):
+def _close_in_cached(regular, last=None, b=None):
     """The close-in rows of the last good read of the folder now trusted, less any trip a regular pot has now. 1.7.17
     review: their smart fields (comm, so the sensors' cm tag) are judged again from smart.json on hand (smart_fields,
     as pot_details does for the regular rows every check; no FLICA page load), so an edit or removal of the file
-    reaches them between reads and after a failed read, never a tag kept without timetables."""
-    b = (S.get("close_in") or {}).get("bcid")
-    if not b or CLOSE_IN_LAST["bcid"] != b:
+    reaches them between reads and after a failed read, never a tag kept without timetables. 1.8.5 (g6): the next
+    period's folder on its eve the same way (last CLOSE_IN_NEXT_LAST, b its BCID)."""
+    last = CLOSE_IN_LAST if last is None else last
+    if last is CLOSE_IN_LAST:
+        b = (S.get("close_in") or {}).get("bcid")
+    if not b or last["bcid"] != b:
         return {}
-    rows = {k: r for k, r in CLOSE_IN_LAST["rows"].items() if k not in regular}
+    rows = {k: r for k, r in last["rows"].items() if k not in regular}
     for r in rows.values():
         smart_fields(r)  # never raises: '' fields without smart.json
     return rows
+
+
+def _close_in_page_ok(html):
+    """1.8.5 (g6): (its open time page reads as one of the pilot's category (OPTS category_check), its text), for
+    today's close-in folder and the next period's on its eve. No FLICA load."""
+    text = visible_text(html)
+    cat = [c.lower() for c in (OPTS.get("category_check") or "").split()]
+    return is_pot_page(html) and all(c in text for c in cat), text
+
+
+def _close_in_next_state():
+    """1.8.5 (g6): S close_in_next (the next bid period's close-in folder on its eve), {} when there is none."""
+    st = S.get("close_in_next")
+    return st if isinstance(st, dict) else {}
+
+
+def _close_in_eve_keys():
+    """1.8.5 (g6): the keys of the next period's folder's last good read on its eve (never stamped gone by a read of
+    today's folder: both file their finds under CLOSE_IN_KEY), else none."""
+    st = _close_in_next_state()
+    return set(st.get("baseline") or ()) if st.get("period") == month_add(this_month_key(), 1) else set()
+
+
+def _close_in_rows(fl, b, html, st, regular, full=False, moved_from=(), eve=False, keep=()):
+    """FW-0034: the rows of a close-in folder's page that read as its open time page (st its record: S close_in, or
+    1.8.5 (g6) S close_in_next on its eve). Its pairings not in a regular pot join the pot rows (src 'C', folder
+    'close-in'), with details, the FAR column and finds; a new one fires event/new_pairing like a pot find (none on
+    the folder's first read: st baseline). 1.8.5 (g6) eve: no FLICA load beyond its page (Ryan's yes of Dec 13, 2026 is
+    for that one page a check): its rows take the pairing details on hand (pot_details loads=False, no enrich), and a
+    trip that leaves it is stamped gone with no pickup check; from its period's first day it is today's folder, read
+    as before. keep: the other folder's keys, never stamped gone by this read."""
+    pot = parse_pot(html)
+    rows = {k: dict(r, src="C", folder="close-in") for k, r in pot.items() if k not in regular}
+    cache = S.get("details") or {}
+    if not eve and (full or any(k not in cache or "duties" not in cache[k] for k in rows)):
+        time.sleep(random.uniform(1.5, 3.5))  # pot_details paces its own reads after the first
+    pot_details(fl, rows, full, loads=not eve)
+    pend = S.setdefault("pickup_pending", {})
+    moved = {k for k in rows if k in set(moved_from or ()) or k in pend}
+    if moved:  # the regular pot gave the trip up to this folder (at 16 h to report): the same find, not a new one
+        log.info("close-in %s: %s moved here from the regular pot (no new alert)", b, ", ".join(sorted(moved)))
+        DB.move_finds(moved, CLOSE_IN_KEY)
+    for k in rows:
+        pend.pop(k, None)  # open in this folder: neither picked up nor hidden by scheduling
+    base, new_keys = st.get("baseline"), set()
+    if base is None:
+        log.info("close-in baseline %s: %d pairings (no alert)%s", b, len(pot), " (its eve)" if eve else "")
+    else:
+        new_keys = {k for k in rows if k not in base and k not in moved}
+        for k in sorted(new_keys):
+            ev = {**rows[k], "month": CLOSE_IN_KEY, "seen": now_iso()}
+            if not eve and not ev.get("detail_url"):  # details not read yet (pot_details' per-check cap)
+                time.sleep(random.uniform(1.5, 3.5))
+                enrich(fl, ev)
+            log.info("NEW close-in pairing %s", ev)
+            pot_alert(ev, "close-in pairing")  # 1.8.4: the open days filter
+            pub("last_new", ev)
+            run_rules(CLOSE_IN_KEY, k, rows[k])
+        for k in () if eve else set(base) - set(pot) - set(regular):  # 1.8.2 (review R3): gone by this good read
+            pend.setdefault(k, {"tries": 0, "next": time.time() + PICKUP_FIRST_S, "from": CLOSE_IN_KEY})
+    DB.record_pot(CLOSE_IN_KEY, {k: rows.get(k) or regular[k] for k in pot}, new_keys, keep=keep)
+    st["baseline"] = sorted(pot)
+    return rows
+
+
+def _close_in_roll():
+    """1.8.5 (g6): at the next bid period's first day, its folder read on its eve (S close_in_next, verified) becomes
+    the close-in folder with its baseline and last rows, so a trip that came after the eve's last read alerts at the
+    first check (R4A-3) and no menu read is needed to find it. A record of another period is dropped. No FLICA load.
+    1.8.5 (g6): review R1: a folder no menu named on its eve (learned or derived +1, a guess) is not settled
+    (close_in_menu_read) until the next menu read, due CLOSE_IN_GAP_S after the last one as before 1.8.5 (a new bid
+    period's folder was looked for then too), so a menu that names another folder for the period replaces it."""
+    st = S.get("close_in_next")
+    if st is None:
+        return
+    this = this_month_key()
+    if isinstance(st, dict) and st.get("period") == month_add(this, 1):
+        return  # its eve
+    S.pop("close_in_next", None)
+    eve = CLOSE_IN_NEXT_LAST.copy()
+    CLOSE_IN_NEXT_LAST.update(bcid=None, at=0.0, rows={})
+    if not (isinstance(st, dict) and st.get("period") == this and st.get("verified") and st.get("bcid")):
+        return
+    b, ci = st["bcid"], S.setdefault("close_in", {})
+    if ci.get("bcid") == b:
+        return
+    log.info("close-in folder of %s: %s, read on its eve, takes over from %s (its baseline: %s pairings)",
+             month_name(this), b, ci.get("bcid") or "none", len(st.get("baseline") or ()))
+    for k in ("verified_at", "bad", "via", "found_at", "baseline", "eve_guess"):
+        ci.pop(k, None)
+    ci.update(bcid=b, verified=True, verified_at=st.get("verified_at") or now_iso(), via="eve read", found_at=now_iso())
+    if st.get("how") != "menu":
+        ci["eve_guess"] = True  # 1.8.5 (g6): review R1: the menu is read at the new period's gap, not a day later
+    if st.get("baseline") is not None:
+        ci["baseline"] = list(st["baseline"])
+    S["close_in_bcid"] = b
+    if eve["bcid"] == b:
+        CLOSE_IN_LAST.update(bcid=b, at=eve["at"], rows=eve["rows"])
+    else:
+        CLOSE_IN_LAST.update(bcid=None, at=0.0, rows={})
 
 
 def close_in_check(fl, pot_all, full=False, moved_from=()):
@@ -8549,9 +8854,23 @@ def close_in_check(fl, pot_all, full=False, moved_from=()):
     or a trip waiting for its pickup check because it left one) is not new: no second push, its find keeps its
     first_seen and now belongs to the close-in folder, and it is no pickup to check. Returns (rows {key: row}, kind):
     kind is 'ok', or 'killed' / 'expired' / 'blocked' when a page read here said so (check() then ends the pass as
-    the pot loop does)."""
-    ci = S.setdefault("close_in", {})
+    the pot loop does). 1.8.5 (g6, R4A-3): on a bid period's last day (HST) the next period's folder is read too
+    (close_in_next_check), its rows joining these (their keys in CLOSE_IN_EVE); at that period's first day it becomes
+    the close-in folder (_close_in_roll)."""
     regular = {k: r for p in pot_all.values() for k, r in p.items()}
+    CLOSE_IN_EVE["keys"] = set()
+    _close_in_roll()
+    rows, kind = _close_in_today(fl, regular, full, moved_from)
+    if kind in STOP_KINDS + ("captcha",):
+        return rows, kind
+    nrows, nkind = close_in_next_check(fl, regular, full, moved_from)
+    CLOSE_IN_EVE["keys"] = set(nrows) - set(rows)
+    return {**nrows, **rows}, nkind if nkind in STOP_KINDS + ("captcha",) else kind
+
+
+def _close_in_today(fl, regular, full=False, moved_from=()):
+    """1.8.5 (g6): close_in_check's read of today's bid period's folder (S close_in), as before 1.8.5: (rows, kind)."""
+    ci = S.setdefault("close_in", {})
     if not ci.get("bcid") or ci.get("verified"):
         _, kind = close_in_menu_read(fl)
         if kind in STOP_KINDS:
@@ -8576,17 +8895,16 @@ def close_in_check(fl, pot_all, full=False, moved_from=()):
     if kind != "ok":
         log.info("close-in %s: %s, skipped", b, kind)
         return _close_in_cached(regular), kind if kind in STOP_KINDS + ("captcha",) else "ok"
-    text = visible_text(html)
-    cat = [c.lower() for c in (OPTS.get("category_check") or "").split()]
-    if not (is_pot_page(html) and all(c in text for c in cat)):
+    ok, text = _close_in_page_ok(html)
+    if not ok:
         ci["bad"] = ci.get("bad", 0) + 1
         log.info("close-in %s: not an open time page of %s (%d of %d): %s", b, OPTS.get("category_check"), ci["bad"],
                  CLOSE_IN_BAD_MAX, page_log(text[:160]))
         if ci["bad"] >= CLOSE_IN_BAD_MAX:
             log.info("close-in BCID %s dropped; the menu is read again", b)
             ci["rejected"] = (ci.get("rejected") or [])[-4:] + [b]
-            for k in ("bcid", "verified", "verified_at", "bad", "via", "found_at", "menu_at", "baseline"):
-                ci.pop(k, None)
+            for k in ("bcid", "verified", "verified_at", "bad", "via", "found_at", "menu_at", "baseline", "eve_guess"):
+                ci.pop(k, None)  # 1.8.5 (g6): eve_guess too
             S["close_in_bcid"] = None
             CLOSE_IN_LAST.update(bcid=None, at=0.0, rows={})
             return {}, "ok"
@@ -8601,38 +8919,76 @@ def close_in_check(fl, pot_all, full=False, moved_from=()):
         except Exception:
             pass
     S["close_in_bcid"] = b
-    pot = parse_pot(html)
-    rows = {k: dict(r, src="C", folder="close-in") for k, r in pot.items() if k not in regular}
-    cache = S.get("details") or {}
-    if full or any(k not in cache or "duties" not in cache[k] for k in rows):
-        time.sleep(random.uniform(1.5, 3.5))  # pot_details paces its own reads after the first
-    pot_details(fl, rows, full)
-    pend = S.setdefault("pickup_pending", {})
-    moved = {k for k in rows if k in set(moved_from or ()) or k in pend}
-    if moved:  # the regular pot gave the trip up to this folder (at 16 h to report): the same find, not a new one
-        log.info("close-in %s: %s moved here from the regular pot (no new alert)", b, ", ".join(sorted(moved)))
-        DB.move_finds(moved, CLOSE_IN_KEY)
-    for k in rows:
-        pend.pop(k, None)  # open in this folder: neither picked up nor hidden by scheduling
-    base, new_keys = ci.get("baseline"), set()
-    if base is None:
-        log.info("close-in baseline %s: %d pairings (no alert)", b, len(pot))
-    else:
-        new_keys = {k for k in rows if k not in base and k not in moved}
-        for k in sorted(new_keys):
-            ev = {**rows[k], "month": CLOSE_IN_KEY, "seen": now_iso()}
-            if not ev.get("detail_url"):  # details not read yet (pot_details' per-check cap)
-                time.sleep(random.uniform(1.5, 3.5))
-                enrich(fl, ev)
-            log.info("NEW close-in pairing %s", ev)
-            pot_alert(ev, "close-in pairing")  # 1.8.4: the open days filter
-            pub("last_new", ev)
-            run_rules(CLOSE_IN_KEY, k, rows[k])
-        for k in set(base) - set(pot) - set(regular):  # 1.8.2 (review R3): judged gone by this folder's good read
-            pend.setdefault(k, {"tries": 0, "next": time.time() + PICKUP_FIRST_S, "from": CLOSE_IN_KEY})
-    DB.record_pot(CLOSE_IN_KEY, {k: rows.get(k) or regular[k] for k in pot}, new_keys)
-    ci["baseline"] = sorted(pot)
+    rows = _close_in_rows(fl, b, html, ci, regular, full, moved_from, keep=_close_in_eve_keys())
     CLOSE_IN_LAST.update(bcid=b, at=time.time(), rows={k: dict(r) for k, r in rows.items()})
+    return rows, "ok"
+
+
+def close_in_next_check(fl, regular, full=False, moved_from=()):
+    """1.8.5 (g6, audit R4A-3; Ryan's yes of Dec 13, 2026: one more FLICA page load a check, only on a bid period's last
+    day, HST): the next bid period's close-in folder on its eve (close_in_next_pick: learned, named by a menu, or
+    derived +1), read only like today's: one GET of its open time page a check (both safe_get guards, paced 1.5 to
+    3.5 s; hunting, at most every CLOSE_IN_READ_S like today's), the same parsing, finds and alerts, and its own first
+    read is its baseline (no alert flood). Trusted (S close_in_next verified: drafts of its bid month name it) once its
+    page reads as an open time page of the pilot's category; CLOSE_IN_BAD_MAX reads that do not (not open yet) rest
+    the BCID CLOSE_IN_NEXT_REST_S, and today's folder is never touched. Nothing else is loaded for it (_close_in_rows
+    eve). Any other day: nothing. Returns (rows, kind) like close_in_check."""
+    b, how = close_in_next_pick()
+    if not b:
+        return {}, "ok"
+    nxt = month_add(this_month_key(), 1)
+    st = _close_in_next_state()
+    if st.get("period") != nxt or st.get("bcid") != b:
+        rest = st.get("rest") if st.get("period") == nxt and isinstance(st.get("rest"), dict) else {}
+        log.info("close-in folder of %s (on its eve): BCID %s (%s); its open time page is read too, GET only",
+                 month_name(nxt), b, how)
+        st = {"period": nxt, "bcid": b, "rest": rest}  # a new folder: its own baseline, no alert flood
+        CLOSE_IN_NEXT_LAST.update(bcid=None, at=0.0, rows={})
+    st["how"] = how
+    S["close_in_next"] = st
+    if (FLAGS.get("hunt") and not full and CLOSE_IN_NEXT_LAST["bcid"] == b and CLOSE_IN_NEXT_LAST["at"]
+            and time.time() - CLOSE_IN_NEXT_LAST["at"] < CLOSE_IN_READ_S):
+        return _close_in_cached(regular, CLOSE_IN_NEXT_LAST, b), "ok"
+    url = close_in_url(b)
+    if not (SUB.safe_get(url) and SM.safe_get(url)):
+        log.info("close-in %s (its eve): url refused by safe_get", b)
+        return {}, "ok"
+    time.sleep(random.uniform(1.5, 3.5))
+    try:
+        html = fl.fetch(url)
+    except Exception as e:
+        log.info("close-in %s (its eve) error: %s", b, e)
+        return _close_in_cached(regular, CLOSE_IN_NEXT_LAST, b), "ok"
+    kind = classify(html)
+    if kind != "ok":
+        log.info("close-in %s (its eve): %s, skipped", b, kind)
+        return _close_in_cached(regular, CLOSE_IN_NEXT_LAST, b), kind if kind in STOP_KINDS + ("captcha",) else "ok"
+    ok, text = _close_in_page_ok(html)
+    if not ok:
+        st["bad"] = st.get("bad", 0) + 1
+        log.info("close-in %s (its eve): not an open time page of %s (%d of %d): %s", b, OPTS.get("category_check"),
+                 st["bad"], CLOSE_IN_BAD_MAX, page_log(text[:160]))
+        if st["bad"] >= CLOSE_IN_BAD_MAX:
+            now = time.time()
+            rest = st.get("rest") if isinstance(st.get("rest"), dict) else {}
+            st["rest"] = {**{k: v for k, v in rest.items() if _num(v) and v > now}, b: now + CLOSE_IN_NEXT_REST_S}
+            st["bad"] = 0
+            log.info("close-in %s (its eve): read again in %d min", b, CLOSE_IN_NEXT_REST_S // 60)
+            CLOSE_IN_NEXT_LAST.update(bcid=None, at=0.0, rows={})
+            return {}, "ok"
+        return _close_in_cached(regular, CLOSE_IN_NEXT_LAST, b), "ok"
+    st["bad"] = 0
+    if not st.get("verified"):
+        st.update(verified=True, verified_at=now_iso())
+        log.info("close-in folder %s of %s verified on its eve (%s): its open time page reads; text: %s", b,
+                 month_name(nxt), how, page_log(text[:300]))
+        try:  # a private copy for parser checks (/share, never git)
+            cap_write(f"pot_closein_{b.split('.')[-1]}.html", html)
+        except Exception:
+            pass
+    rows = _close_in_rows(fl, b, html, st, regular, full, moved_from, eve=True,
+                          keep=(S.get("close_in") or {}).get("baseline") or ())
+    CLOSE_IN_NEXT_LAST.update(bcid=b, at=time.time(), rows={k: dict(r) for k, r in rows.items()})
     return rows, "ok"
 
 
@@ -9409,7 +9765,7 @@ def tradeboard_check(fl, full=False):
             if classify(html) != "ok":
                 log.info("tradeboard %s: %s, skipped", n, classify(html))
                 continue
-            picks = TB.parse_pickups(html)
+            picks = TB.parse_pickups(html, local_now().date())  # 1.8.5 (t): the row years from the HST day
             note_own(visible_text(html))  # 0.8.5: the header names Ryan with his employee number
             if not TB.has_rows(html):
                 if not S.get("tb_raw_logged2"):
@@ -13614,9 +13970,13 @@ def draft_close_in(month):
     """1.8.2 (R4A-2): the close-in folder (BCID) a draft of a trip of bid month `month` names: the one trusted (S
     close_in_bcid) only when it is that bid period's (its last part is that of the month's pot folder, draft_bcid), else
     None, never another month's: on Dec 1 the folder read is November's, so a December trip reporting Dec 2 inside 16 h
-    names none (the draft says December's is not read)."""
-    ci, b = S.get("close_in_bcid"), draft_bcid(month)
-    return ci if ci and b and ci.split(".")[-1] == b.split(".")[-1] else None
+    names none (the draft says December's is not read). 1.8.5 (g6): on a bid period's last day the next period's
+    folder is read too: once trusted (S close_in_next verified) a draft of its bid month names it."""
+    b, st = draft_bcid(month), _close_in_next_state()
+    for ci in (S.get("close_in_bcid"), st.get("bcid") if st.get("verified") and st.get("period") == month else None):
+        if ci and b and ci.split(".")[-1] == b.split(".")[-1]:
+            return ci
+    return None
 
 
 def _draft_month(rec, month):
@@ -14067,7 +14427,7 @@ def pickup_check(fl, full=False):
         if now < p.get("next", 0) and not full:
             continue
         row = DB.find_row(k)
-        url = row and (row.get("detail_url") or detail_url(row))
+        url = row and (row.get("detail_url") or detail_url(row, local_now().date()))  # 1.8.5 (t): HST day
         if not url:
             pend.pop(k, None)
             continue
@@ -14965,9 +15325,11 @@ def pot_bcid_now():
 
 
 def pot_close_in_bcids():
-    """FW-0034: the close-in folder's BCIDs (known, trusted or once rejected): never a month's pot."""
+    """FW-0034: the close-in folder's BCIDs (known, trusted or once rejected): never a month's pot. 1.8.5 (g6): the next
+    period's folder read on its eve too."""
     ci = S.get("close_in") or {}
-    return {b for b in [ci.get("bcid"), S.get("close_in_bcid"), *(ci.get("rejected") or [])] if b}
+    nb = _close_in_next_state().get("bcid")
+    return {b for b in [ci.get("bcid"), S.get("close_in_bcid"), nb, *(ci.get("rejected") or [])] if b}
 
 
 def pot_cand(month, b, how, via):
@@ -15369,6 +15731,296 @@ def pot_month_cmd(c, raw):
 CAPTCHA_STOP_NOTE = ("FLICA showed a CAPTCHA page on {where} (never answered); press Re-arm after you have opened "
                      "FLICA yourself")
 
+# 1.8.5 (g4): an open time page is_pot_page does not recognise, POT_UNREC_MAX checks in a row, stops the Watcher as
+# before, but no longer for good (James's instance sat stopped Dec 10 to 13 while Ryan's read the same pot): it re-arms
+# itself, Re-arm's own path (one FLICA login, then the normal checks), POT_REARM_MIN[step] minutes after the stop, the
+# last step repeating while it keeps failing. A Re-arm press or a FLICA credentials save starts the back-off again;
+# 1.8.5 (g4): recognised pages only after a run of them (POT_REARM_GOOD_N in a row over POT_REARM_GOOD_S), so a
+# page recognised now and then between bad runs keeps the back-off growing, and at most POT_REARM_DAY_MAX self re-arm
+# logins in any 24 h (S pot_rearm_day), whatever happens. Pause on holds it. Only the run's first stop alerts the pilot
+# (portal, ntfy); a new run needs a self re-arm login and an hour of good reads after it, so at most 9 such alerts in
+# any 24 h. Worst case: 8 self re-arm logins a day (16 FLICA loads), each then at most the normal checks; with the
+# page never recognised, 3 checks of one pot page each, so 40 FLICA loads a day. Every other stop (CAPTCHA, MFA, layout
+# change, 3 check errors, no FLICA details) stays permanent, and so does a CAPTCHA/MFA page or a refusal at the self
+# re-arm's own login, which alerts the pilot like any new stop. S pot_rearm: {step: the stops of this run, at: when its
+# self re-arm is due (None once taken or for a stop of another kind), good / good_at: the recognised pages since the
+# last unrecognised one, and the time of the first}. 1.8.5 (g4): a pilot's Watcher only (pot_rearm_on): the admin's
+# stop stays permanent, as before 1.8.5 (his stop push is an HA automation that sees neither quiet nor alert).
+POT_UNREC_MAX = 3
+POT_REARM_MIN = (15, 30, 60, 120, 240)
+POT_REARM_GOOD_N = 3
+POT_REARM_GOOD_S = 3600
+POT_REARM_DAY_MAX = 8
+POT_REARM_DAY = "pot_rearm_day"  # S: the times of the self re-arm logins of the last 24 h
+POT_UNREC_NOTE = f"open time page no longer recognised ({POT_UNREC_MAX} in a row)"
+POT_SELF_REARM_NOTE = "re-armed itself after an unrecognised open time page"  # its rearm_note and login reason
+POT_REARM_PAUSED = "it re-arms itself once Pause is off"
+
+
+def page_title(text, n=80):
+    """1.8.5 (g4): a page's <title> text (entities decoded, white space collapsed), at most n characters; '' when it
+    has none. Of an unrecognised page only this is ever logged: its body can carry crew names."""
+    from html import unescape
+    m = re.search(r"<title[^>]*>(.*?)</title\s*>", text or "", re.I | re.S)
+    return re.sub(r"\s+", " ", unescape(m.group(1))).strip()[:n] if m else ""
+
+
+def pot_unrec_log(month, text, n):
+    """1.8.5 (g4): one log line for an unrecognised open time page: its title only (captures may be off, as James's)."""
+    t = log_safe(page_title(text))  # one line whatever the page holds (the log masks still apply)
+    log.info("open time page %s not recognised (%d of %d): %s", month, n, POT_UNREC_MAX,
+             f'title "{t}"' if t else "the page has no title")
+
+
+def _pot_rearm_rec():
+    """1.8.5 (g4): S pot_rearm as (step, at): step an int >= 0, at a time or None (a hand edit never stops a check)."""
+    r = S.get("pot_rearm")
+    r = r if isinstance(r, dict) else {}
+    step, at = r.get("step"), r.get("at")
+    step = step if isinstance(step, int) and not isinstance(step, bool) and step > 0 else 0
+    at = float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+    return step, at
+
+
+def _pot_rearm_full():
+    """1.8.5 (g4): S pot_rearm as a clean record {step, at, good, good_at} (a hand edit never stops a check)."""
+    r = S.get("pot_rearm")
+    r = r if isinstance(r, dict) else {}
+    step, at = _pot_rearm_rec()
+    good, since = r.get("good"), r.get("good_at")
+    return {"step": step, "at": at,
+            "good": good if isinstance(good, int) and not isinstance(good, bool) and good > 0 else 0,
+            "good_at": float(since) if isinstance(since, (int, float)) and not isinstance(since, bool) else None}
+
+
+def _pot_rearm_put(**kw):
+    """1.8.5 (g4): S pot_rearm with kw changed, saved."""
+    S["pot_rearm"] = {**_pot_rearm_full(), **kw}
+    save_state(S)
+
+
+def _pot_rearm_mins(step):
+    return POT_REARM_MIN[min(max(step, 1), len(POT_REARM_MIN)) - 1]
+
+
+def _pot_rearm_day(now):
+    """1.8.5 (g4): the self re-arm logins of the 24 h before now (S pot_rearm_day), oldest first."""
+    v = S.get(POT_REARM_DAY)
+    v = v if isinstance(v, list) else []
+    return sorted(float(t) for t in v if isinstance(t, (int, float)) and not isinstance(t, bool) and
+                  0 <= now - float(t) < 86400)
+
+
+def _pot_rearm_free(now):
+    """1.8.5 (g4): the first time a self re-arm may log in under the day's cap: now, or while
+    POT_REARM_DAY_MAX self re-arm logins fall in the last 24 h, when the oldest of them leaves that day."""
+    day = _pot_rearm_day(now)
+    return day[-POT_REARM_DAY_MAX] + 86400 if len(day) >= POT_REARM_DAY_MAX else now
+
+
+def _pot_rearm_due(now, step):
+    """1.8.5 (g4): when a self re-arm at this step of the back-off logs in: its wait from now, never before the
+    day's cap allows it (_pot_rearm_free)."""
+    return max(now + _pot_rearm_mins(step) * 60, _pot_rearm_free(now))
+
+
+def _pot_rearm_words(s):
+    m = max(1, math.ceil(s / 60))
+    h, r = divmod(m, 60)
+    return f"{m} min" if not h else (f"{h} h" if not r else f"{h} h {r} min")
+
+
+def pot_rearm_note(at, now=None, why=""):
+    """1.8.5 (g4): the stop's note: when its self re-arm is due, or (Pause on) that it waits for Pause off. why: what
+    happened at its last self re-arm, said before it ('its FLICA login failed (TimeoutError); ')."""
+    now = time.time() if now is None else now
+    if FLAGS["pause"]:
+        return f"{POT_UNREC_NOTE}; {why}{POT_REARM_PAUSED}"
+    return f"{POT_UNREC_NOTE}; {why}it re-arms itself at {hst_hm(at)} HST (in {_pot_rearm_words(at - now)})"
+
+
+def pot_unrec_note_is(note):
+    """1.8.5 (g4): True for a note the unrecognised open time page's stop can carry: its own, its self re-arm's
+    login wait (login_deferred) or Pause's cancel of a Re-arm's login (pause_cancels_login). Any other stop's note
+    takes the self re-arm away (set_machine), and pot_rearm_tick never acts on one."""
+    n = str(note or "")
+    return n.startswith((POT_UNREC_NOTE, POT_SELF_REARM_NOTE)) or pause_cancel_note_says(n)
+
+
+def pot_rearm_drop(note):
+    """1.8.5 (g4): set_machine moving to a stop whose note is not this stop's (a stop of another kind: no FLICA
+    details at a start, a CAPTCHA page): a self re-arm still pending is dropped, so that stop stays permanent."""
+    step, at = _pot_rearm_rec()
+    if at is not None:
+        _pot_rearm_put(at=None)
+        log.info("open time page self re-arm dropped: a stop of another kind (%s)", log_safe(str(note or ""))[:80])
+
+
+def pot_rearm_on():
+    """1.8.5 (g4): True on a pilot's Watcher, the only one whose unrecognised open time page's stop re-arms itself.
+    The admin has no portal, so set_machine's quiet and alert never reach him: his stop push is HA's "Flight Watcher
+    needs you" (ha/automations_flight_watcher.yaml), at every turn of sensor.flight_watcher_state into a stop. A self
+    re-arm there would push him at each re-stop (up to 9 a day) and never at a CAPTCHA at its own login (the state
+    stays), so his stop stays permanent as before 1.8.5: one push, with its Re-arm button."""
+    return is_pilot()
+
+
+def pot_unrec_stop(now=None):
+    """1.8.5 (g4): the POT_UNREC_MAX-th unrecognised open time page in a row: stopped_unexpected, as before, with its
+    self re-arm due at the back-off's next step. Only the run's first stop alerts the pilot (portal, ntfy). 1.8.5
+    (g4): on the admin (pot_rearm_on) the stop of before 1.8.5: its own note, no self re-arm, his Re-arm."""
+    now = time.time() if now is None else now
+    if not pot_rearm_on():
+        S.pop("pot_rearm", None)
+        log.info("open time page not recognised %d times in a row: stopped; press Re-arm", POT_UNREC_MAX)
+        set_machine("stopped_unexpected", POT_UNREC_NOTE)
+        return
+    step = _pot_rearm_rec()[0] + 1
+    at = _pot_rearm_due(now, step)
+    _pot_rearm_put(step=step, at=at, good=0, good_at=None)
+    log.info("open time page not recognised %d times in a row: stopped; it re-arms itself in %d min (step %d)",
+             POT_UNREC_MAX, math.ceil((at - now) / 60), step)
+    set_machine("stopped_unexpected", pot_rearm_note(at, now), quiet=step > 1)
+
+
+def pot_unrec_seen():
+    """1.8.5 (g4): an unrecognised open time page: the run of recognised ones (pot_rearm_good) starts again."""
+    if "pot_rearm" in S:
+        _pot_rearm_put(good=0, good_at=None)
+
+
+def pot_rearm_good(now=None):
+    """1.8.5 (g4): a recognised open time page. The back-off starts again only after a run of them,
+    POT_REARM_GOOD_N in a row over at least POT_REARM_GOOD_S (an unrecognised one between starts that run again): a
+    page that comes back for one read between bad runs keeps it growing (and the re-stops quiet). True when it reset."""
+    if "pot_rearm" not in S:
+        return False
+    now = time.time() if now is None else now
+    rec = _pot_rearm_full()
+    good, since = rec["good"] + 1, rec["good_at"] if rec["good_at"] is not None else now
+    if good >= POT_REARM_GOOD_N and now - since >= POT_REARM_GOOD_S:
+        return pot_rearm_reset(f"{good} recognised open time pages in a row over {round((now - since) / 60)} min")
+    _pot_rearm_put(good=good, good_at=since)
+    return False
+
+
+def pot_rearm_reset(why, retime=False):
+    """1.8.5 (g4): the back-off starts again at its first step: a run of recognised open time pages (pot_rearm_good),
+    a Re-arm press (its login: main) or (retime) a FLICA credentials save, which also brings a self re-arm still
+    pending to at most the first step from now (the save restarts the Watcher; the stop and its time are kept; the
+    day's cap, POT_REARM_DAY_MAX, still holds). True when it reset one."""
+    if "pot_rearm" not in S:
+        return False
+    step, at = _pot_rearm_rec()
+    if retime and at is not None and S.get("machine") == "stopped_unexpected" and pot_unrec_note_is(S.get("note")):
+        now = time.time()
+        at = max(min(at, now + POT_REARM_MIN[0] * 60), _pot_rearm_free(now))
+        _pot_rearm_put(step=1, at=at, good=0, good_at=None)
+        set_machine(S["machine"], pot_rearm_note(at, now))
+        WAKE.set()  # the stopped loop's wait follows the new time
+    else:
+        S.pop("pot_rearm", None)
+        save_state(S)
+    log.info("open time page back-off reset: %s", why)
+    return True
+
+
+def _pot_rearm_pending(now):
+    """1.8.5 (g4): (step, at) of the unrecognised open time page's stop when it is the Watcher's stop now; None for
+    any other state or stop. A stop of this kind with no self re-arm pending (from before 1.8.5, or a restart in the
+    middle of its login) gets the back-off's step from now, and its note says when. 1.8.5 (g4): None on the admin
+    (pot_rearm_on): his stop of this kind waits for his Re-arm, as before 1.8.5."""
+    if not pot_rearm_on() or S.get("machine") != "stopped_unexpected" or not pot_unrec_note_is(S.get("note")):
+        return None
+    step, at = _pot_rearm_rec()
+    if at is None:
+        if not str(S.get("note") or "").startswith((POT_UNREC_NOTE, POT_SELF_REARM_NOTE)):
+            return None
+        step = max(step, 1)
+        at = _pot_rearm_due(now, step)
+        _pot_rearm_put(step=step, at=at)
+        log.info("open time page stop with no self re-arm: it re-arms itself in %d min", math.ceil((at - now) / 60))
+        set_machine(S["machine"], pot_rearm_note(at, now))
+    return step, at
+
+
+def pot_rearm_start(now=None):
+    """1.8.5 (g4): a start (main) that finds this stop: its note is said again with the time left (never
+    RESTART_NOTE: it needs no Re-arm press). False for any other stop."""
+    now = time.time() if now is None else now
+    p = _pot_rearm_pending(now)
+    if p is None:
+        return False
+    set_machine(S["machine"], pot_rearm_note(p[1], now))
+    return True
+
+
+def pot_rearm_tick(now=None):
+    """1.8.5 (g4): the main loop while stopped. 0 when the self re-arm of an unrecognised open time page is due: FLAGS
+    rearm is set with POT_SELF_REARM_NOTE and Re-arm's own branch logs in (pot_rearm_login). Else the seconds to
+    wait (at most an hour, as before). Only that stop has one: any other stop waits for Re-arm, as before. Pause on
+    holds it, and the note says so at once."""
+    now = time.time() if now is None else now
+    p = _pot_rearm_pending(now)
+    if p is None:
+        return 3600
+    step, at = p
+    free = _pot_rearm_free(now)  # the day's cap, never passed
+    if free > at:
+        at = free
+        _pot_rearm_put(at=at)
+        set_machine(S["machine"], pot_rearm_note(at, now))
+    note = str(S.get("note") or "")
+    if FLAGS["pause"]:
+        if not note.endswith(POT_REARM_PAUSED):
+            set_machine(S["machine"], pot_rearm_note(at, now))
+        return 3600  # Pause off wakes the loop (pause/set)
+    if not note.startswith(POT_UNREC_NOTE) or note.endswith(POT_REARM_PAUSED):  # Pause off: the time again
+        set_machine(S["machine"], pot_rearm_note(at, now))
+    if now < at:
+        return min(3600.0, at - now)
+    with PAUSE_CANCEL_LOCK:  # Pause turned on meanwhile cancels it like a pressed Re-arm's (pause_cancels_login)
+        if FLAGS["pause"]:
+            return 3600
+        FLAGS["rearm"], FLAGS["rearm_note"] = True, POT_SELF_REARM_NOTE
+    log.info("re-arm: by itself after an unrecognised open time page (step %d)", step)
+    return 0
+
+
+def pot_rearm_login(fl, rearm):
+    """1.8.5 (g4): the self re-arm's FLICA login (Re-arm's branch, once rearm_claim took it). 1.8.5 (g4): its
+    time is taken and the login counted for the day before it starts, so a login cut short by a restart still counts
+    (a start finds no time pending and gives it the back-off's step again: never a login at once). Its outcomes
+    (try_login): logged in, the normal checks; a CAPTCHA/MFA/password page or FLICA refusing the details, a stop of its
+    own that stays permanent and alerts the pilot like any new stop; a login error (a load error, no login form: no
+    refusal by FLICA), back on the back-off at its next step (pot_rearm_retry); Pause on before FLICA was reached
+    (rearm_paused_at_login, login_given_up), still due once Pause is off, and not counted."""
+    now = time.time()
+    step, at = _pot_rearm_rec()
+    day = _pot_rearm_day(now)
+    _pot_rearm_put(at=None)
+    S[POT_REARM_DAY] = day + [now]
+    save_state(S)
+    try_login(fl, POT_SELF_REARM_NOTE, rearm=rearm, self_rearm=True)
+    if S.get("machine") == "stopped_unexpected" and pause_cancel_note_says(S.get("note")):
+        S[POT_REARM_DAY] = day
+        _pot_rearm_put(at=at if at is not None else now)
+        set_machine(S["machine"], pot_rearm_note(at if at is not None else now))
+
+
+def pot_rearm_retry(err):
+    """1.8.5 (g4): the self re-arm's login failed with a login error (fl.login_error: a load error or no login
+    form, no refusal by FLICA): no stopped_login_failed waiting for a Re-arm press, the stop goes back on its back-off
+    at the next step, quietly (its first stop alerted the pilot). try_login calls it in that case."""
+    now = time.time()
+    step = _pot_rearm_rec()[0] + 1
+    at = _pot_rearm_due(now, step)
+    _pot_rearm_put(step=step, at=at)
+    why = f"its FLICA login failed ({log_safe(str(err))[:40]}); "
+    log.info("re-arm by itself: the FLICA login failed (%s); it re-arms itself in %d min (step %d)",
+             log_safe(str(err))[:40], math.ceil((at - now) / 60), step)
+    set_machine("stopped_unexpected", pot_rearm_note(at, now, why=why))
+
 
 def check(fl):
     """One pass. Returns next action hint. After Check now (FLAGS full) every cached read is
@@ -15387,7 +16039,10 @@ def check(fl):
     # 1.6.1: with no schedule stored, only the start's first pass forces the read (not every loop); then the back-off
     # 1.8.2 (S3, S4): a month marked stale (a trigger, the refresh button) forces one read at once, through the gate
     stale = sched_stale_force()
-    read_guard(schedule_check, fl, force=full or stale or (not S.get("schedule") and not SCHED_FORCED["used"]))
+    force = full or stale or (not S.get("schedule") and not SCHED_FORCED["used"])
+    lost = read_guard(schedule_check, fl, force=force)
+    if lost in ("needs_login", "killed"):
+        return lost  # 1.8.5 (g5): the schedule read met a lost (or killed) session: no more loads, log in (or yield)
     read_guard(own_trip_times, fl, full, optional=True)  # 1.6.2 review: optional reads (a pilot's budget, GATE_KEEP)
     publish_working_flight()  # FW-0067
     versions_check()
@@ -15439,11 +16094,14 @@ def check(fl):
             S["pot_urls"] = {}
             S["parse_fail"] = S.get("parse_fail", 0) + 1
             save_state(S)
-            if S["parse_fail"] >= 3:
-                set_machine("stopped_unexpected", "open time page no longer recognised (3 in a row)")
+            pot_unrec_log(month, html, S["parse_fail"])  # 1.8.5 (g4): its title only, never its body
+            pot_unrec_seen()  # 1.8.5 (g4): the run of recognised pages starts again
+            if S["parse_fail"] >= POT_UNREC_MAX:
+                pot_unrec_stop()  # 1.8.5 (g4): stopped as before, with a self re-arm on a back-off
                 return "stop"
             return "retry"
         S["parse_fail"] = 0
+        pot_rearm_good()  # 1.8.5 (g4): the back-off starts again after a run of recognised pages
         fp = header_fingerprint(html)
         if fp:
             old = S["fingerprints"].get(month)
@@ -15528,7 +16186,11 @@ def check(fl):
     POT_READ["months"] = {m for m in read_now if MONTH_KEY_RE.match(str(m))}  # before the publish: a try read now
     POT_JUDGE.update(read=POT_READ["months"] - set(cached), live={k for p in pot_all.values() for k in p})
     try:  # 1.8.2 (S3 b): his own trip of another month in the pot reads that month early (never stops the check)
-        pot_own_trigger(pot_all, read_now | {CLOSE_IN_KEY})
+        # 1.8.5 (g6): not from the next period's close-in folder on its eve (a schedule read is a load Ryan's yes of
+        # Dec 13 does not cover); from that period's first day its folder is today's and its trips count
+        eve = CLOSE_IN_EVE["keys"]
+        own = {m: {k: r for k, r in p.items() if m != CLOSE_IN_KEY or k not in eve} for m, p in pot_all.items()}
+        pot_own_trigger(own, read_now | {CLOSE_IN_KEY})
     except Exception as e:  # noqa: BLE001
         log.info("schedule pot trigger skipped: %s", e)
     HEALTH["pot"] = pot_note() if S.get("pot_plan") else ""  # 1.8.2: a refused page, this month's pot not found
@@ -16634,6 +17296,8 @@ def main():
                 FLAGS["rearm"] = True  # Re-arm's path: still at most one login every LOGIN_MIN_GAP_S
                 FLAGS["rearm_note"] = FLICA_AGAIN_NOTE  # its note while it waits for the floor
                 set_machine(S["machine"], FLICA_AGAIN_NOTE)
+            elif pot_rearm_start():  # 1.8.5 (g4): a stop that re-arms itself: its note says when, no Re-arm
+                pass
             else:
                 note = S.get("note", "")
                 # said once; 1.7.5 review: Pause's cancel note already says to press Re-arm
@@ -16747,19 +17411,29 @@ def main():
                     claimed, note = rearm_claim()  # 1.7.5: Pause turned on in the last instant cancels it too
                     if not claimed:
                         continue
-                    S["kills"] = []
+                    if note != POT_SELF_REARM_NOTE:  # 1.8.5 (review): an unattended self re-arm keeps the pilot's own
+                        S["kills"] = []  # FLICA logins on record, so his next login still gets the longer yield
                     S["pot_urls"] = {}
                     S["parse_fail"] = 0
                     S["relogin_streak"] = 0
                     if S.pop("fingerprint_pending", None):
                         S["fingerprints"] = {}  # Re-arm after a layout park accepts the new layout
                         log.info("re-arm: pot header fingerprints cleared, re-learned on next check")
+                    if note == POT_SELF_REARM_NOTE:  # 1.8.5 (g4): an unrecognised pot page's self re-arm
+                        pot_rearm_login(fl, note)
+                        continue
+                    pot_rearm_reset("Re-arm")  # 1.8.5 (g4): a press (or a save's one more try) starts it again
                     try_login(fl, "re-arm", rearm=note)  # 1.7.5 review: its last look at Pause, after the time's save
                     continue
                 FLAGS["rearm"] = False
             if st.startswith("stopped"):
+                # 1.8.5 (g4): an unrecognised open time page's stop re-arms itself when due (0: the Re-arm branch above
+                # takes it now); any other stop waits for Re-arm, as before
+                wait = pot_rearm_tick()
+                if wait <= 0:
+                    continue
                 no_next_check()
-                sleep(3600)
+                sleep(wait)
                 continue
             if FLAGS["pause"]:
                 if st != "paused":

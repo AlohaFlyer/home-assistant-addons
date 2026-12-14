@@ -1,26 +1,35 @@
-# HANDOFF: Flight Watcher (refreshed 2026-11-24: 1.8.2 in PR #146; 1.8.1 live; the Nov 18 state below)
+# HANDOFF: Flight Watcher (refreshed 2026-12-14: 1.8.4 live; 1.8.5 in its PR; the Nov 18 state below)
 
-**Nov 24: 1.8.2 is ready in PR #146 (branch `claude/quirky-thompson-p94wms`), on top of main's 1.8.1 (#147, the
-stamp re-read, live on Pako).** CHANGELOG 1.8.2 has every part. (A) the open time pot, the Reserve Grid and the
-requests follow the bid month (Pot month select: This month, Next month, Both); (B) the schedule's other months are
-kept fresh (30 min for a future month, 24 h for a closed one), read early on his own signals (seat, pot, CrewTrac,
-Check now, the stamp), a refresh button on the schedule card (admin only), the bid month everywhere (November runs
-Nov 1 to Dec 1, PWA Section 2 Definitions 47), December's award carry-in, and the council loop 3 edge tests (Dec 1 to
-Dec 2 00:00 HST). No portal contract change; no new FLICA page type.
-- To install (each a [DESTRUCTIVE] yes from Ryan): merge #146, then Home Assistant > the app store reload and update
-  the app. Then set Ryan's `select.flight_watcher_pot_month` to Both (James's stays on This month), and verify the
-  version 1.8.2, the card files against git, pots 003.152 and 003.153 read, December's card like November's (Res
-  Grid, Open, Improved-Pay-Gross), award 12.001 re-read (carry-in Nov 30, H3665 Dec 3) and no false HIDDEN push.
-- Pako edits, not in git (backups next to each file): `custom_templates/flight_watcher.jinja` `pot_table` takes each
-  pot row's own month and `month_key()` counts from the bid month of today (`.flight_watcher.jinja.bak-20261123` and
-  `-20261124`); automation "Flight Watcher dashboard month reset" (id 1793493329647) runs at 00:01 on a listed bid
-  period's first day, or on the 1st when no listed period covers it (`/config/.automations.yaml.bak-20261124-fwreset`);
-  `/share/flight_watcher/smart.json` has "2026-12": "line" (`smart.json.bak-20261124`). The template and automation
-  edits take effect at the next `homeassistant.reload_custom_templates` / `automation.reload` (Home Assistant's REST
-  API timed out on Nov 23 22:00 to 22:10 HST, so both reloads are still to be confirmed).
-- For Ryan to confirm: the fit tag's days off minimum follows PWA 10.G.1.a (13 in a 31-day period) while smart.json
-  `min_days_off` is 12; the next period's close-in folder is not read on the edge day (one more FLICA load a check,
-  a budget yes).
+**Dec 14: 1.8.4 is live on Pako HI (installed Nov 25); 1.8.5 waits in its PR for Ryan's merge yes, then his update
+yes.** 1.8.4 holds 1.8.2 (the pot, Reserve Grid and requests follow the bid month; the schedule's other months kept
+fresh; the refresh button) and 1.8.3 / 1.8.4. Live check of 1.8.2 on 1.8.4 (Dec 13, read only, a six-lens workflow and a
+critic): the card files equal git (20 of 20), the app log has no error, the Dec 2 roll-over was clean (the month reset
+automation fired at 00:01 HST, both pots moved to 003.153 / 003.154, no alert flood), the Reserve Grid and Open have
+December days, December's card renders like November's (Playwright on live data), award 12.001 has the Nov 30 carry-in
+and the Dec 3 trip, Improved pay is sane. Ryan's Pot month is Both, the second pilot's This month.
+- Found live and fixed in 1.8.5 (CHANGELOG 1.8.5): the closed month starved behind FLICA's stamp mark (November not
+  read for 47 h); a reorder sent a false "Schedule changed"; the card showed Dec 31 to Jan 1 pot trips as fitting
+  although they clash; a FLICA session drop paused the mobile schedule path up to 6 h; an unrecognised open time page
+  stopped a pilot's Watcher for good (the second pilot's sat stopped Dec 10 18:30 to Dec 13 11:22 HST; re-armed on
+  Ryan's yes, reading ok since); a pot row's year came from the UTC day. Also in 1.8.5: imputed travel and the federal
+  calibration in the paycheck forecast (Ryan, Dec 13), the next period's close-in folder on the edge day (Ryan's yes,
+  Dec 13: one more FLICA load a check that day), and tests that no longer depend on the real date.
+- Pay: the Dec 7 advice's Imp Travel line is federal taxable and not paid; with it the engine reproduces that advice
+  to the cent, so the calibration is 1.000. sensor.flight_watcher_pay_model was republished Dec 13 with that advice
+  and the new attributes imp_travel, imp_travel_day and fed_cal. Its scheduled task "FW pay model update from new
+  stubs" publishes to the wrong topic (fw_pay_model/...; the sensor listens on flight_watcher/pay_model/...) and does
+  not yet record imp_travel or fed_cal: its instructions can be changed only from the conversation it posts into; the
+  change was sent there for Ryan's OK.
+- Pako edits (not in git, backups next to each file): custom_templates/flight_watcher.jinja (pot_table by each row's
+  month, month_key by the bid month; loaded since HA's Nov 25 restart); automation "Flight Watcher dashboard month
+  reset" (a bid period's first day; fired Dec 2 00:01 HST); /share/flight_watcher/smart.json 2026-12 and 2027-01 =
+  line (smart.json.bak-20261124, -20261213). With 1.8.5: apply the ha/automations_flight_watcher.yaml push template
+  year rule to /config/automations.yaml.
+- Open for others: Hark's CrewTrac snapshot has not reached HA since Dec 7 05:40 HST (crewtrac_check reads stale; HOM
+  bus SYNC to Hark, Dec 13). The app journal keeps only about 3 days and the recorder 10 days, so a live check of an
+  event (a roll-over, a push) must run within that window.
+- Decided by Ryan (Dec 13): the fit tag's days off minimum is the higher of PWA 10.G.1.a (13 in a 31-day period) and
+  his own; the close-in folder edge day read.
 
 State (Nov 18): app **1.7.18** live on Pako HI, installed by Home Assistant's own update (Supervisor log: updates at
 04:02:41 and 04:06:56 HST; no connector or app API call made them, the app's auto-update is off; Ryan's "Ship it all"

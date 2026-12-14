@@ -1,5 +1,147 @@
 # Changelog
 
+## 1.8.5
+
+Fixes from the live check of 1.8.2 on Pako (Dec 13, 2026), Ryan's pay forecast request (Dec 13) and the close-in
+edge day (Ryan's yes, Dec 13: one more FLICA page load a check, on a bid period's last day only). No portal contract
+change; no other FLICA load or budget change. A review of the merged groups found two interactions, fixed with tests
+(tests/test_fw185_integration_*.py): a session drop no longer un-forces FLICA's stamp mark (it forced one more schedule
+read, 2 loads, after the login when another month took the spare load), and a pilot's self re-arm keeps the record of
+his own FLICA logins (his next login still gets the longer yield).
+
+### Paycheck forecast: imputed travel and withholding calibration
+
+- Paycheck forecast and imputed travel (1.8.5, Ryan, Dec 13). The Dec 7 advance came in under the card's net. The
+  cause is the advice's "Imp Travel" earnings line, the prior month's imputed travel: it is federal taxable and Social
+  Security / Medicare wages, but it is never paid in cash. The pay model has new optional attributes for this.
+  - imp_travel (dollars) applies on imp_travel_day: 7 by default, and any day from the 15th on means the 22nd.
+  - It adds to the taxable wages and the FICA wages of that payday's check only, and counts in the Social Security and
+    Medicare wages year to date. Gross, net pay before withholding, 401(k) eligible pay and the employer base do not
+    change.
+  - fed_cal scales the regular (not the supplemental) federal withholding and is clamped to 0.85..1.15. fed_cal_from
+    names the advice it comes from. A value that is not a positive number (0, negative, empty or not a number) counts
+    as not set; numeric text such as "1.05" is used.
+  - The check's tooltip says when either is used: the imputed travel amount, and the factor actually applied with its
+    advice date.
+  - With the attributes absent, every number is as before, to the cent.
+  - On the admin card, the pay model now redraws an open card as soon as it is republished.
+
+### The next bid period's close-in folder on the edge day
+
+- The Watcher read only today's bid period's close-in folder (FLICA's trips under 16 h to report), so the next
+  period's first-day close-in trips were seen only from that first day. Now, on a bid period's last day (HST: Dec 1
+  for November, Dec 31 for December), each check also reads the next period's close-in folder once its BCID is known.
+  The BCID comes from one of three places: learned (its page already read as an open time page of the pilot's
+  category), named by a menu or pot page the Watcher reads anyway, or derived +1 from today's folder (008.153 to
+  008.154), like the pot's. It uses the same parsing, finds and alerts, and its first read only sets its baseline (no
+  alert flood). On the next period's first day that folder becomes the close-in folder and keeps its eve's baseline,
+  so a trip that came overnight alerts at the first check and no menu read is needed to find it. Ryan's yes of Dec 13,
+  2026 covers exactly one more FLICA page load per check, on that day only, so on the eve nothing else is loaded for
+  it: its trips use only the pairing details already on hand (no pairing page loads), a trip that leaves it is marked
+  gone without a pickup check, its trips never start an early schedule read, and its request list is not read. All of
+  that starts on its first day, when it becomes today's folder. Neither folder's read marks the other's finds gone
+  (store.record_pot keep). A next folder that reads 3 times as no open time page (not open yet) rests 1 h
+  (CLOSE_IN_NEXT_REST_S). Today's folder is never changed by it. Once the next folder is trusted, drafts of a trip of
+  its bid month name it. The FLICA accounting counts the extra page on every instance, Ryan's and each pilot's, each
+  in its own budget: close_in_n feeds pot_pages, close_in_h (24 an hour while hunting, not 12), check_tokens and
+  opt_cap, and the admin's host pace counts the second folder's hunting reads on top of ADMIN_OPT_RESERVE_H. No budget
+  constant changed. Any other day: no change and no extra load. The next folder is picked the way the pot picks its
+  pages: the folder a menu names first, then one already read as an open time page of the pilot's category, then the
+  guess (today's BCID plus one); a folder taken over from a guess at the new period's first day is checked against the
+  menu 6 h after its last menu read, as before 1.8.5.
+
+### An unrecognised open time page no longer stops a pilot's Watcher for good
+
+- Unrecognised open time page (1.8.5, g4): when FLICA serves an open time page that is_pot_page does not recognise,
+  each one logs one line with its <title> only (at most 80 characters, never body text). Three in a row still stop the
+  Watcher (stopped_unexpected). On a pilot's Watcher the stop is no longer for good: it re-arms itself through
+  Re-arm's own path (one FLICA login, then the normal checks) after 15 min, then 30 min, 1 h, 2 h, then every 4 h
+  while the page keeps failing. At most 8 self re-arm logins fall in any 24 h, and the note says when the next one is
+  due. A Re-arm press, a FLICA credentials save, or a run of recognised pages (3 in a row over at least 1 h) starts
+  the back-off again. Pause on holds it, and the note says so at once. Only the first stop of a run sends the portal /
+  ntfy alert. A CAPTCHA, MFA or password page at the self re-arm's own login is a new stop: it stays permanent and
+  gets its own push (its own "since", so ntfy's dedupe never drops it as a repeat of the first stop's). A login error
+  there goes back on the back-off. Ryan's instance does not re-arm itself. His stop push is the HA automation "Flight
+  Watcher needs you", which fires at every turn into a stop and cannot see these flags, so his stop stays as before
+  1.8.5: one push, with its Re-arm button. All other stops (CAPTCHA, MFA, layout change, 3 check errors, no FLICA
+  details) stay permanent. Worst case on a pilot (hunting, page never recognised): 8 logins a day, 40 FLICA loads.
+
+### A dropped FLICA session no longer pauses the schedule read
+
+  - Schedule read on a dropped FLICA session (g5). FLICA drops the session about every 6 h (Ryan's log, Dec 10 to 13).
+    When the schedule read met the drop first, Schedule Lookup came back blank and the mobile schedule fallback
+    answered "application error initializesessiondata() failed". That counted as "mobile schedule: not a schedule
+    page" against the mobile path's breaker. No good read ever closed that breaker, because the mobile page is loaded
+    only when Schedule Lookup fails. So the 3rd drop stopped it for 30 min, and every later drop stopped it at once: 1
+    h, 2 h, 4 h, then 6 h ("FLICA schedule read paused until ... HST: mobile schedule: not a schedule page"). The read
+    also counted as a failed read, so December waited the 10 min back-off after the login, and the check went on to
+    load the open time pot on the dead session. Now that page on the mobile schedule counts as a lost session, as it
+    does on the open time pot (1.7.6, t1301). The check ends with needs_login and logs in once on the usual back-off.
+    Nothing counts as a failed read or against the path, and no further page is loaded on that session. A killed page
+    (Ryan's own FLICA login) or an expired page met by the schedule read now ends the check too, as on every other
+    read: the Watcher yields or logs in. Before, these pages counted against the path and the next page was loaded on
+    the ended session. A read that meets a lost session counts as not done. It is due at the first check after the
+    login, whether it was forced or not, and every refresh press, trigger or Check now mark it was meant to serve
+    forces its read again. The card shows "FLICA session lost; logging in again", with no "next try" time. A lost or
+    expired page ends a check only when no login has been asked for since the last good check. If the same page comes
+    back right after that login, it is a failed read, as before, and the open time pot page decides. So the schedule
+    read can never park the Watcher (that takes 6 logins in a row). The same text on Schedule Lookup alone is still a
+    failed Schedule Lookup read (FW-0069: a hidden lookup prints it on a live session). The 6 h stop never held up the
+    Schedule Lookup reads. A gap of more than about 50 min between December's reads means no check ran in between: a
+    yield to Ryan's own FLICA login, a re-login back-off, a FLICA budget hold or Pause. No new FLICA page loads: a
+    drop or a kill now costs one or two loads less. Tests: tests/test_fw185_sched_session_lost.py.
+
+### The closed month's daily read
+
+- Cadence (g2): the closed month's daily read no longer starves behind FLICA's schedule stamp. Each time FLICA's
+  whole-schedule stamp moved (1.8.1's stamp rule), the later month got a mark that ranked ahead of a month already one
+  read past its freshness. While the stamp kept moving (live: every 1 to 2 h), the stamp-marked January took every
+  spare load and the closed November (fresh 24 h) went 47 h without a read. A late month (overdue by a read or more,
+  and not one whose read just failed) now goes before a stamp mark, as the 1.8.2 design intended. Marks from a
+  trigger, the refresh button or Check now still go first. The month whose stamp moved is still read early the rest of
+  the time and waits one read at most. With the stamp moving before every read, November is read at the first read
+  once it is late on the Schedule Lookup path (about 24.5 h after its last read). On the mobile path the 2 h old
+  totals and then January may each take one read first, so the wait is two reads at most (about 26 h). No change to
+  FLICA loads per read, budgets or pages.
+
+### Schedule card: the Open column across the year end
+
+- Schedule card, Open column across the year end (1.8.5, g1): the card now finds the right year for a pot or
+  Tradeboard day written as DDMon with no year ('31Dec', '01Jan'). A trip's start takes the year nearest the month
+  being viewed. Its end takes the start's year, and moves a year later only when it would fall before the start. On
+  December's page, 31Dec-01Jan now shows as clashing with his trip on Dec 31 (it showed green 'fits' before). On
+  January's page, a December carry-in start is dated last year, so it gets its Dec 31 row and its O or T mark in the
+  Ideas. A one-day carry-in turn stays one day and no longer reaches into later trips. Tests cover both years in each
+  direction, with a trip of his or a blocked day after the trip ends.
+
+### No "Schedule changed" alert for a reorder
+
+- Flight Watcher no longer sends a false "Schedule changed" alert. Before, when a month was read again and showed the
+  same trips in a different order, or listed one row twice, sched_change still published event/schedule_changed with
+  empty added and removed lists, and the pilot got a push on the portal and ntfy. Now a read whose trips (by trip and
+  start) are the same as the copy on file counts as no change: no "SCHEDULE changed" log line, no event and no FW-0064
+  moves. The read is still recorded for its month (note_month_read). A real add, drop, trade or move to a new start
+  date still sends exactly one event, even when it comes with a reorder or a duplicate row.
+
+### Dates by the HST day; tests independent of the real date
+
+- Tests no longer depend on the real date (1.8.5 (t)). Eight tests written in late November failed from early December
+  2026. Fix in the Watcher: when the caller gives no day, a pot row's 'DDMon' date now takes its year from the
+  Watcher's own HST day (local_now), not the container's UTC date.today(). From 14:00 HST on a month's last day the
+  UTC day is already next month, so a trip from two months back was read as next year's (smart fields, the fit tag,
+  the pickup check's 'started' test). Test fixes: the shared test clock now also drives the Watcher's and the store's
+  now_iso. On the real clock a schedule read stamped weeks after the fixture's FLICA times pruned its trade moves, and
+  a November find was closed at the real time. The sensor-rows test in test_smart runs on its rows' own Nov 6, 2026.
+  test_sensor_size steps its months by the calendar (31 days back skipped November all December). The uploads card's
+  accessibility test reads Chromium's tree over CDP, because Playwright 1.66 has no page.accessibility. No FLICA load,
+  no budget or option change.
+
+### Applied on Pako with this release (not in the add-on)
+
+- `ha/automations_flight_watcher.yaml`: the "new pairing" pushes date a pot row's DDMon in the year near today, so a
+  January trip pushed in December shows the right weekday (the same year rule as the card). Applied to
+  `/config/automations.yaml` on Pako.
+
 ## 1.8.4
 
 Open days for the pot alerts (Hark for Ryan, Nov 25, 2026: his open days in December 2026 are Dec 3 to 11).

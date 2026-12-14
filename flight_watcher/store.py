@@ -466,9 +466,11 @@ class Store:
         return not (busy and busy[0])
 
     # ---- finds
-    def record_pot(self, month, pot, new_keys):
+    def record_pot(self, month, pot, new_keys, keep=()):
         """Upsert every row seen; stamp gone_at on rows no longer in this month's pot. 1.8.2 (POT-8): a row in a bid
-        month's pot ('YYYY-MM') is filed under that month (a find 1.8.0 or an email filed under another month's key)."""
+        month's pot ('YYYY-MM') is filed under that month (a find 1.8.0 or an email filed under another month's key).
+        1.8.5 (g6): keep, the keys of another folder filed under the same key (the close-in folders of two bid periods
+        on a bid period's last day), are never stamped gone by this read."""
         t = now_iso()
         own = 1 if re.fullmatch(r"\d{4}-\d{2}", str(month)) else 0  # the close-in folder keeps move_finds' rule
         with self.lock:
@@ -485,7 +487,7 @@ class Store:
                     self.db.execute("UPDATE finds SET last_seen=?, gone_at=NULL, row=?, "
                                     "month=CASE WHEN ? THEN ? ELSE month END WHERE key=?",
                                     (t, json.dumps(row), own, month, k))
-            keys = list(pot.keys())
+            keys = list(pot.keys()) + [k for k in keep or () if k not in pot]
             q = ",".join("?" * len(keys)) or "''"
             self.db.execute(f"UPDATE finds SET gone_at=? WHERE month=? AND gone_at IS NULL "
                             f"AND key NOT IN ({q})", (t, month, *keys))

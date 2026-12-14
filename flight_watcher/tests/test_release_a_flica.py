@@ -16,6 +16,7 @@ import pytest
 
 import gate as GT
 import pot
+import store
 
 FX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 NOV6 = datetime(2026, 11, 6, 18, 0, tzinfo=timezone.utc).timestamp()  # Nov 6 08:00 HST
@@ -107,6 +108,12 @@ def mk(tmp_path, monkeypatch):
         monkeypatch.setattr("time.time", clock)
         monkeypatch.setattr("time.sleep", clock.sleep)
         monkeypatch.setattr(W, "local_now", lambda: datetime.fromtimestamp(clock.t, W.HST).replace(tzinfo=None))
+        # 1.8.5 (t): the Watcher's and the store's now_iso (a schedule read's read_at, a find's first_seen / gone_at)
+        # follow the same clock: on the real one a read stamped weeks after the fixture's FLICA times pruned its moves
+        # (trades.KEEP_DAYS) and closed a find at the real time, so tests written in November failed in December
+        iso = lambda: datetime.fromtimestamp(clock.t, timezone.utc).isoformat()  # noqa: E731
+        monkeypatch.setattr(W, "now_iso", iso)
+        monkeypatch.setattr(store, "now_iso", iso)
         monkeypatch.setattr(W, "CAPTURE_DIR", str(tmp_path / "cap"))
         monkeypatch.setattr(W, "CARD_PAIRINGS", str(tmp_path / "www"))
         monkeypatch.setattr(W, "UPLOADS", str(tmp_path / "uploads"))

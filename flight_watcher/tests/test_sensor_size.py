@@ -184,7 +184,9 @@ def _ideas_1711_kept(W, marked, marks):
 def _fill(W, fake, tmp_path, monkeypatch):
     """Every publisher fed a busy month's worth of synthetic data; returns {topic: last payload dict}."""
     today = W.local_now().date()
-    months = [f"{(today.replace(day=1) + timedelta(days=31 * k)).replace(day=1):%Y-%m}" for k in (-1, 0, 1)]
+    # 1.8.5 (t): the month before, this one and the next by the calendar (31 days back from the 1st skipped a 30-day
+    # month: all December the months on file were October, December and January)
+    months = [f"{y}-{m + 1:02d}" for y, m in (divmod(today.year * 12 + today.month - 1 + k, 12) for k in (-1, 0, 1))]
     sched = {}
     for mk in months:
         sched[mk], vers = _versions(W, mk)

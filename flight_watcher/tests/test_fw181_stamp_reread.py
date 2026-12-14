@@ -223,30 +223,29 @@ def _three_on_file(W, mobile=False):
 
 
 def test_a_stamp_read_loads_only_the_moved_month_and_keeps_the_past_months_clock(W):
-    """1.8.2 (merge): the stamp marks only the later month. October (a closed month, read once a day) is due and
-    already waited a read (late), yet the stamp read loads December alone and leaves October's clock (read_ts) as it
-    was; October keeps its own clock and is read at the next read, so it is never starved."""
+    """1.8.2 (merge): the stamp marks only the later month, and its read loads that month alone and leaves a past
+    month's clock (read_ts) as it was. 1.8.5 (g2): October (a closed month, read once a day) is due and already waited
+    a read (late), so it takes the read's spare load before the stamp's mark (a mark ahead of it on every stamp move
+    starved the closed month: November went 47 h unread live); December keeps its mark and is read at the next read.
+    With October fresh, a stamp move reads December at once, as 1.8.1 does."""
     fl = _three_on_file(W)
     late = 24 * 3600 + 31 * 60  # past SCHED_PAST_FRESH_S by over SCHED_FUTURE_FRESH_S: due and late
     W.S["schedule"]["2026-10"]["read_ts"] -= late
     oct_ts = W.S["schedule"]["2026-10"]["read_ts"]
     assert W.other_month_due("2026-10", "2026-11") == "due" and W.other_month_late("2026-10", "2026-11")
     fl.pages.update(_pages(S1, DEC_06, S1, months=("1026", "1126", "1226")))
-    got = _read(W, fl)
-    assert len(got) == 2 and "bd=1126" in got[0] and "bd=1226" in got[1]
-    assert ("H3613", "2026-12-06") in _starts(W, "2026-12")
-    assert W.S["schedule"]["2026-10"]["read_ts"] == oct_ts  # October's clock is left as it was
-    got = _read(W, fl)  # the next read: October, on its own clock
-    assert len(got) == 2 and "bd=1026" in got[1] and W.S["schedule"]["2026-10"]["read_ts"] != oct_ts
-    # the stamp moves again (December back to the 4th) with October late again: December alone, then October
-    W.S["schedule"]["2026-10"]["read_ts"] -= late
+    got = _read(W, fl)  # 1.8.5 (g2): the late October first; December's stamp mark waits one read
+    assert len(got) == 2 and "bd=1126" in got[0] and "bd=1026" in got[1]
+    assert W.S["schedule"]["2026-10"]["read_ts"] != oct_ts and W.sched_stale()["2026-12"]["why"] == W.SCHED_STAMP_WHY
     oct_ts = W.S["schedule"]["2026-10"]["read_ts"]
+    got = _read(W, fl)  # the next read: December, on the stamp's mark
+    assert len(got) == 2 and "bd=1226" in got[1] and ("H3613", "2026-12-06") in _starts(W, "2026-12")
+    assert W.S["schedule"]["2026-10"]["read_ts"] == oct_ts and "2026-12" not in W.S["sched_stale"]
+    # the stamp moves again (December back to the 4th), October fresh: December alone, at once
     fl.pages.update(_pages(S2, DEC_04, S2, months=("1026", "1126", "1226")))
     got = _read(W, fl)
     assert len(got) == 2 and "bd=1226" in got[1] and ("H3613", "2026-12-04") in _starts(W, "2026-12")
     assert W.S["schedule"]["2026-10"]["read_ts"] == oct_ts and "2026-12" not in W.S["sched_stale"]
-    got = _read(W, fl)
-    assert len(got) == 2 and "bd=1026" in got[1] and W.S["schedule"]["2026-10"]["read_ts"] != oct_ts
 
 
 def test_a_stale_month_whose_load_fails_waits_its_back_off(W):
@@ -276,7 +275,8 @@ def test_mobile_path_this_months_own_change_reads_its_totals_at_once_then_the_st
     """The 1.8.1 review's case (main's rule kept in the merge): December is stale by the stamp and November's own
     trips moved. FLICA's stamp is the whole schedule's, so his own change marks December too, but the change that
     explains the stamp is November's own: November's Block / Credit are loaded on this read (his credit line is right
-    at once), and December's stamp mark waits, unforced, for the next read's spare load, before a late October."""
+    at once), and December's stamp mark waits, unforced, for the next read's spare load (1.8.5 (g2): after a late
+    October, which goes before a stamp mark)."""
     fl = _three_on_file(W, mobile=True)
     if oct_late:
         W.S["schedule"]["2026-10"]["read_ts"] -= 24 * 3600 + 31 * 60
@@ -287,12 +287,12 @@ def test_mobile_path_this_months_own_change_reads_its_totals_at_once_then_the_st
     got = _read(W, fl)
     assert len(got) == 2 and "bd=1126" in got[1] and W.S["schedule"]["2026-11"]["totals"]["credit"] == "111:11"
     assert W.sched_stale()["2026-12"]["why"] == W.SCHED_STAMP_WHY and W.sched_stale()["2026-12"]["forced"] is True
+    if oct_late:  # 1.8.5 (g2): the late October first, December's stamp mark kept for the read after
+        got = _read(W, fl)
+        assert len(got) == 2 and "bd=1026" in got[1] and W.sched_stale()["2026-12"]["why"] == W.SCHED_STAMP_WHY
     got = _read(W, fl)
     assert len(got) == 2 and "bd=1226" in got[1] and "2026-12" not in W.sched_stale()
     assert W.later_months_stale("2026-11") == []
-    if oct_late:
-        got = _read(W, fl)
-        assert len(got) == 2 and "bd=1026" in got[1]
 
 
 def test_a_stale_only_pass_that_raises_leaves_the_clock_and_the_fallback_alone(W):
