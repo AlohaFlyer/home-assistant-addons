@@ -272,11 +272,18 @@ LOOK_H = """const b = q('[data-oft]'), p = q('[data-ofp]'), h = b || p, l = q('[
 HEAD_BTN = re.compile(r"^On file")
 
 
-def _ax(node):
-    """Every node of a Playwright accessibility snapshot."""
-    if not node:
-        return []
-    return [node] + [x for c in node.get("children", []) for x in _ax(c)]
+def _ax(pg):
+    """1.8.5 (t): every node of Chromium's accessibility tree as {role, name, its properties (expanded, focusable...)},
+    from CDP's Accessibility.getFullAXTree (ignored nodes left out): newer Playwright (1.66) has no page.accessibility,
+    whose snapshot read the same tree. A plain heading is StaticText; a disclosure is a button with expanded set."""
+    cdp = pg.context.new_cdp_session(pg)
+    try:
+        nodes = cdp.send("Accessibility.getFullAXTree")["nodes"]
+    finally:
+        cdp.detach()
+    return [{"role": (n.get("role") or {}).get("value"), "name": (n.get("name") or {}).get("value"),
+             **{p["name"]: (p.get("value") or {}).get("value") for p in n.get("properties") or []}}
+            for n in nodes if not n.get("ignored")]
 
 
 def _plain(r, text):
@@ -322,6 +329,9 @@ def test_on_file_heading_is_plain_text_while_there_is_nothing_to_fold():
         pg.evaluate("(st) => { C.hass = mkHass(st); }", _ustates(lu="t2"))
         r = _q(pg, LOOK_H)
         assert r["btn"] and r["exp"] == ["false"] and r["ctlOk"] and r["chev"] == 1 and not r["listVis"]
+        # 1.8.5 (t): the tree check below sees a disclosure when there is one (a button, expanded False)
+        ax = [n for n in _ax(pg) if str(n.get("name") or "").startswith("On file")]
+        assert any(n["role"] == "button" and n.get("expanded") is False for n in ax), ax
         pg.locator(f"{UP} [data-oft]").click()
         r = _q(pg, LOOK_H)
         assert r["exp"] == ["true"] and r["listVis"] and r["rows"] == 6 and r["focus"]
@@ -332,7 +342,7 @@ def test_on_file_heading_is_plain_text_while_there_is_nothing_to_fold():
         _plain(r, "Nothing uploaded yet.")
         assert r["open"] is True and _store(pg, "flight_watcher_onfile_open") == "1"  # kept for when a list is back
         assert pg.get_by_role("button", name=HEAD_BTN).count() == 0
-        ax = [n for n in _ax(pg.accessibility.snapshot()) if str(n.get("name", "")).startswith("On file")]
+        ax = [n for n in _ax(pg) if str(n.get("name") or "").startswith("On file")]
         assert ax and all(n.get("role") != "button" and "expanded" not in n for n in ax), ax  # Chromium's tree
         _shot(pg, "A_390_light_empty_fixed")
         pg.evaluate("() => { C.hass = mkHass({'sensor.flight_watcher_uploads': {state: 'unavailable', last_updated: 't4', attributes: {}}}); }")

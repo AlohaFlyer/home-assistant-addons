@@ -31,7 +31,12 @@ from playwright.sync_api import sync_playwright
 import rules as R
 import web
 import far as FAR
-from pot import PAIRING_RE, LEG_FULL_RE, LEG_FLT_RE, crew_seat, schedule_items, parse_schedule_desktop, parse_legs, parse_cm_schedule, inflight_at, crew_ids, with_ids, parse_alert_email, fit_tag, hours, parse_crew, pickup_diff, pickup_pickers, pickup_result, layout_still_parses, parse_schedule, row_date, BLOCK_HINTS, detail_url, parse_detail, soft_time, bcid, bcid_after, bcid_key, classify, CLOSE_IN_RE, close_in_folders, pick_close_in, trade_pages, header_fingerprint, is_pot_page, parse_pot, pot_links, visible_text
+from pot import (
+    PAIRING_RE, LEG_FULL_RE, LEG_FLT_RE, crew_seat, schedule_items, parse_schedule_desktop, parse_legs,
+    parse_cm_schedule, inflight_at, crew_ids, with_ids, parse_alert_email, fit_tag, hours, parse_crew, pickup_diff,
+    pickup_pickers, pickup_result, layout_still_parses, parse_schedule, BLOCK_HINTS, detail_url, parse_detail,
+    soft_time, bcid, bcid_after, bcid_key, classify, CLOSE_IN_RE, close_in_folders, pick_close_in, trade_pages,
+    header_fingerprint, is_pot_page, parse_pot, pot_links, visible_text)
 from store import PICKERS_V, Store, by_parts
 import tradeboard as TB
 import swap as SW
@@ -43,6 +48,7 @@ import charter as CH
 import versions as VER
 from pot import LAYOVER_MIN_H, leg_shift as pot_leg_shift
 from pot import link_bcids, pot_month_check  # 1.8.1
+from pot import row_date as pot_row_date  # 1.8.5 (t): row_date() below gives it the HST day
 import pdfs as PDF
 import recall as RC
 import ccr as CCR
@@ -215,6 +221,14 @@ def local_now():
     """0.4.5: wall-clock time in Honolulu. The container runs UTC, so after 14:00 HST datetime.now()
     is already tomorrow (that pruned today's blocked day and skewed month rollover)."""
     return datetime.now(HST).replace(tzinfo=None)
+
+
+def row_date(s, today=None):
+    """1.8.5 (t): pot.row_date ('12Nov' -> the date, its year the one near today) with today the Watcher's own HST day
+    (local_now) when the caller gives none. pot.row_date's own default is date.today(), the container's UTC day: from
+    14:00 HST on a month's last day it is already next month, so a trip of two months back read as next year's
+    (_span, schedule_fit and the pickup check's 'started' test, which compares it with local_now's day)."""
+    return pot_row_date(s, today or local_now().date())
 
 
 # ---------------------------------------------------------------- state
