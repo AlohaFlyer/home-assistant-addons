@@ -14,6 +14,7 @@ from test_release_a_flica import mk  # noqa: F401
 H3901 = _it("H3901", "2026-12-04", "2026-12-05", "LAX")
 H3913 = _it("H3913", "2026-12-12", "2026-12-15", "SYD")
 H3950 = _it("H3950", "2026-12-20", "2026-12-22")
+H3901_MOVED = _it("H3901", "2026-12-06", "2026-12-07", "LAX")  # H3901 moved to a new start
 UP0, UP1 = "Nov 23, 2026 00:00:00", "Nov 23, 2026 01:00:00"
 
 
@@ -50,8 +51,14 @@ def test_a_duplicated_row_on_file_read_once_is_no_change(mk, caplog):  # noqa: F
 @pytest.mark.parametrize("was,now,removed,added", [
     ([H3901, H3913], [H3913, H3950, H3901], [], ["H3950 2026-12-20"]),           # an add, in another order
     ([H3901, H3913, H3950], [H3950, H3901, H3901], ["H3913 2026-12-12"], []),    # a drop, a duplicate row
-], ids=["add", "drop"])
+    # 1.8.5 (g3): the trip count stays the same in these two, so a size-only check (len(a) == len(b)) fails them
+    ([H3901, H3913], [H3950, H3901, H3901], ["H3913 2026-12-12"], ["H3950 2026-12-20"]),  # a trade, a duplicate row
+    # the same trips by number, one at a new start: a trip-only check (no start) fails it too
+    ([H3901, H3913], [H3913, H3901_MOVED, H3913], ["H3901 2026-12-04"], ["H3901 2026-12-06"]),  # a move, both
+], ids=["add", "drop", "trade", "moved"])
 def test_a_real_add_or_drop_is_still_one_event(mk, caplog, was, now, removed, added):  # noqa: F811
+    """1.8.5 (g3): a real change is one event, also when a reorder or a duplicated row is mixed in, when one trip is
+    traded for another (the same count) and when a trip moves to a new start (the same trip numbers)."""
     W, got, lines, _ = _run(mk, was, now, caplog)
     assert got is True and len(lines) == 1
     (ev,) = _ev(W, "schedule_changed")
