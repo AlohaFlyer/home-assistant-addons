@@ -5,10 +5,12 @@ path: one FLICA login) after 15 min, then 30 min, 1 h, 2 h, then every 4 h while
 FLICA credentials save starts the back-off again, and (since the review) recognised pages only after a run of them (3
 in a row over at least 1 h); at most 8 self re-arm logins in any 24 h; Pause on holds it. Every other stop (CAPTCHA,
 MFA, layout change, 3 check errors, no FLICA details) stays permanent, and so does a CAPTCHA/MFA page at the self
-re-arm's own login, which alerts the pilot; a login error there goes back on the back-off. FLICA is never reached: a
-fake browser answers with synthetic pages (made-up pairings H39xx, "Doe, Jane" 10001) on a fake clock."""
+re-arm's own login, which alerts the pilot; a login error there goes back on the back-off. Since the re-review the
+self re-arm is a pilot's only: the admin's stop stays permanent, as before 1.8.5 (his HA push). FLICA is never reached:
+a fake browser answers with synthetic pages (made-up pairings H39xx, "Doe, Jane" 10001) on a fake clock."""
 import json
 import logging
+import os
 
 import pytest
 
@@ -16,6 +18,7 @@ from test_fw181_pot_month import DEC, NOT_OPEN, STUBS, at, page
 from test_release_a_flica import mk, real_fl  # noqa: F401
 from test_release_a_review import Stop, _cmd, _run_main
 
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the repo (ha/)
 BODY_NAME = "Doe, Jane"
 UNREC = ("<html><head><title>FLICA.Net -   Scheduled\n Maintenance &amp; Notice</title></head><body>"
          f"<h3>{BODY_NAME} (10001)</h3><p>This page is not available right now.</p></body></html>")
@@ -461,9 +464,10 @@ def test_pause_says_so_at_once_and_off_brings_the_time_back(mk):  # noqa: F811
 
 
 def test_a_stop_of_another_kind_takes_a_pending_self_rearm_away(mk, monkeypatch):  # noqa: F811
-    """g4-r4: the admin's 'Use the Configuration tab' with empty options, then a start: main() sets the no FLICA
-    details stop over a pending self re-arm. It never logs in (an empty username and password) by itself."""
-    W, fl, pages = _w(mk, instance="")
+    """g4-r4: a stop of another kind set over a pending self re-arm (here the no FLICA details stop main() sets at a
+    start) takes it away: it never logs in by itself. 1.8.5 (g4): (g4-rr2) on a pilot's Watcher: the admin's stop
+    never has a self re-arm to take."""
+    W, fl, pages = _w(mk)
     s1 = _stopped(W, fl, pages)
     assert W.S["pot_rearm"]["at"] == s1 + 900
     W.set_machine("stopped_unexpected", NO_CREDS)  # as main() at that start
@@ -586,3 +590,113 @@ def test_a_rearm_press_pause_cancelled_on_a_captcha_stop_never_rearms_itself(mk,
     logins, checks = _main(W, fl, pages, monkeypatch, ["good"], until=t0 + 6 * 3600, script=script)
     assert seen["note"] == "Re-arm's FLICA login was cancelled by Pause; press Re-arm after turning Pause off", seen
     assert logins == [] and checks == [] and W.S["machine"] == "stopped_unexpected"
+
+
+# ---------------------------------------------------------------- 1.8.5 (g4): the re-review's issues
+def _real_pushes(W, monkeypatch):
+    """portal_event as _portal_event builds its record (PT.event_record, the real id), each record sent through the
+    real ntfy dedupe (ntfy.Ntfy.send: one push per (kind, id) in DEDUPE_S) with a stub post. (records, results)."""
+    import ntfy as NT
+    recs, sent = [], []
+    push = NT.Ntfy("fw_test_topic_abcdef123456", post=lambda *a, **k: type("R", (), {"status_code": 200})(),
+                   sleep=lambda s: None, now=lambda: W.CLOCK.t)
+
+    def ev(kind, p):
+        rec = W.PT.event_record(kind, p, len(recs) + 1, W.now_iso())
+        recs.append(rec)
+        sent.append(push.send(rec))
+        return rec
+    monkeypatch.setattr(W, "portal_event", ev)
+    W.EXPORT["on"] = True
+    return recs, sent
+
+
+def test_a_captcha_at_the_self_rearms_login_reaches_the_pilots_phone(mk, monkeypatch):  # noqa: F811
+    """g4-rr1: the CAPTCHA/MFA stop at the self re-arm's own login keeps the state (stopped_unexpected), so before the
+    fix its event had the first stop's since, the same id, and ntfy dropped it as a duplicate: one push in all, the
+    first stop's. It is a new occurrence now (its own since): a new id, a second push."""
+    W, fl, pages = _w(mk)
+    recs, sent = _real_pushes(W, monkeypatch)
+    t0 = W.CLOCK.t
+    first = {}
+
+    def script(i):
+        if W.S.get("machine") == "stopped_unexpected" and "since" not in first:
+            first["since"] = W.S["since"]
+    logins, _ = _main(W, fl, pages, monkeypatch, ["good", "bad"], until=t0 + 3 * 3600, login="blocked",
+                      script=script)
+    assert len(logins) == 1 and W.S["machine"] == "stopped_unexpected" and W.S["note"] == CAPTCHA_LOGIN
+    assert [r["kind"] for r in recs] == ["stopped_*", "stopped_*"], recs
+    assert recs[0]["id"] != recs[1]["id"] and sent == ["sent", "sent"], (sent, [r["id"] for r in recs])
+    assert W.S["since"] > first["since"]  # the CAPTCHA stop's own time (the card's "since")
+
+
+def test_a_stop_under_the_same_state_without_alert_keeps_its_since(mk):  # noqa: F811
+    """g4-rr1: only an alert is a new occurrence: a note said again (the time left, a login error's back-off) keeps
+    the stop's since, so its event id (and the card's since) stay the first stop's."""
+    W, fl, pages = _w(mk)
+    _stopped(W, fl, pages)
+    since = W.S["since"]
+    W.set_machine("stopped_unexpected", W.pot_rearm_note(W.CLOCK.t + 600))
+    assert W.S["since"] == since
+    W.set_machine("stopped_unexpected", CAPTCHA_LOGIN, alert=True)
+    assert W.S["since"] > since
+
+
+def _ha_state(W, monkeypatch):
+    """(time, value) of every publish on <prefix>/state (sensor.<prefix>_state, what HA's automation sees)."""
+    got = []
+    real = W.pub
+
+    def pub(sub, *a, **k):
+        if sub == "state":
+            got.append((W.CLOCK.t, a[0] if a else k.get("payload")))
+        return real(sub, *a, **k)
+    monkeypatch.setattr(W, "pub", pub)
+    return got
+
+
+def _into_stop(states, before):
+    """The times sensor.<prefix>_state turns to a stopped_ value (HA's 'to:' state trigger), from `before`."""
+    out, prev = [], before
+    for t, s in states:
+        if str(s).startswith("stopped") and s != prev:
+            out.append(t)
+        prev = s
+    return out
+
+
+def test_the_admins_unrecognised_page_stop_stays_permanent_one_ha_push(mk, monkeypatch):  # noqa: F811
+    """g4-rr2: the admin has no portal (quiet and alert never reach him): his stop push is HA's 'Flight Watcher needs
+    you' (ha/automations_flight_watcher.yaml), a time-sensitive push whenever sensor.flight_watcher_state turns to a
+    stop. Each quiet re-stop after a self re-arm turned it again (9 pushes in 24 h), and a CAPTCHA at the self re-arm's
+    login changed nothing HA sees (no push). So the admin's Watcher never re-arms itself: his stop stays as before 1.8.5
+    (one push, its own note, no FLICA login or check until his Re-arm), hunting, for a whole day."""
+    import yaml
+    with open(os.path.join(ROOT, "ha", "automations_flight_watcher.yaml"), encoding="utf-8") as f:
+        autos = yaml.safe_load(f)
+    needs = [a for a in autos if a.get("alias") == "Flight Watcher needs you"]
+    assert needs and needs[0]["triggers"] == [{"entity_id": "sensor.flight_watcher_state", "trigger": "state",
+                                               "to": ["stopped_login_failed", "stopped_unexpected"]}]
+    W, fl, pages = _w(mk, instance="")
+    W.FLAGS["hunt"] = True
+    states = _ha_state(W, monkeypatch)
+    before = W.S.get("machine")
+    t0 = W.CLOCK.t
+    logins, checks = _main(W, fl, pages, monkeypatch, ["good", "bad"], until=t0 + 86400, max_sleeps=20000)
+    into = _into_stop(states, before)
+    assert len(into) == 1 and logins == [], (into, logins)
+    assert W.S["machine"] == "stopped_unexpected" and W.S["note"] == STOP_NOTE and "pot_rearm" not in W.S
+    assert not [c for c in checks if c > into[0]] and not _pot_loads(fl, into[0], W.CLOCK.t)
+
+
+def test_an_admin_stop_from_before_1_8_5_says_press_rearm_at_a_start(mk, monkeypatch):  # noqa: F811
+    """g4-rr2: the admin's stop of this kind is never adopted by a back-off at a start: it says press Re-arm, as
+    before 1.8.5, and waits for him."""
+    W, fl, pages = _w(mk, instance="")
+    W.S.update(machine="stopped_unexpected", note=STOP_NOTE)
+    W.save_state(W.S)
+    t0 = W.CLOCK.t
+    logins, checks = _main(W, fl, pages, monkeypatch, ["good"], until=t0 + 6 * 3600)
+    assert logins == [] and checks == [] and W.S["machine"] == "stopped_unexpected"
+    assert W.S["note"] == STOP_NOTE + W.RESTART_NOTE and "pot_rearm" not in W.S

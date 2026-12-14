@@ -2299,11 +2299,14 @@ def set_machine(state, note="", quiet=False, alert=False):
     after its self re-arm (pot_unrec_stop), whose first stop alerted the pilot already. 1.8.5 (g4): alert, the
     portal event (and ntfy) though the state stays the same: a new stop of another kind under it (a CAPTCHA/MFA page
     at that self re-arm's login, try_login); and a stop whose note is not that stop's ends its self re-arm
-    (pot_rearm_drop)."""
+    (pot_rearm_drop). 1.8.5 (g4): an alert is a new occurrence of the state: it gets its own since, so its event has
+    a new id (portal.event_id hashes since) and ntfy's dedupe (one push per kind and id a day) never drops it."""
     moved = S.get("machine") != state
     if moved:
         log.info("state %s -> %s %s", S.get("machine"), state, note)
-    if S.get("machine") != state or not S.get("since"):
+    elif alert:
+        log.info("state %s again (a new stop) %s", state, note)
+    if moved or alert or not S.get("since"):
         S["since"] = now_iso()
     S["machine"] = state
     S["note"] = note
@@ -15399,7 +15402,8 @@ CAPTCHA_STOP_NOTE = ("FLICA showed a CAPTCHA page on {where} (never answered); p
 # change, 3 check errors, no FLICA details) stays permanent, and so does a CAPTCHA/MFA page or a refusal at the self
 # re-arm's own login, which alerts the pilot like any new stop. S pot_rearm: {step: the stops of this run, at: when its
 # self re-arm is due (None once taken or for a stop of another kind), good / good_at: the recognised pages since the
-# last unrecognised one, and the time of the first}.
+# last unrecognised one, and the time of the first}. 1.8.5 (g4): a pilot's Watcher only (pot_rearm_on): the admin's
+# stop stays permanent, as before 1.8.5 (his stop push is an HA automation that sees neither quiet nor alert).
 POT_UNREC_MAX = 3
 POT_REARM_MIN = (15, 30, 60, 120, 240)
 POT_REARM_GOOD_N = 3
@@ -15510,10 +15514,25 @@ def pot_rearm_drop(note):
         log.info("open time page self re-arm dropped: a stop of another kind (%s)", log_safe(str(note or ""))[:80])
 
 
+def pot_rearm_on():
+    """1.8.5 (g4): True on a pilot's Watcher, the only one whose unrecognised open time page's stop re-arms itself.
+    The admin has no portal, so set_machine's quiet and alert never reach him: his stop push is HA's "Flight Watcher
+    needs you" (ha/automations_flight_watcher.yaml), at every turn of sensor.flight_watcher_state into a stop. A self
+    re-arm there would push him at each re-stop (up to 9 a day) and never at a CAPTCHA at its own login (the state
+    stays), so his stop stays permanent as before 1.8.5: one push, with its Re-arm button."""
+    return is_pilot()
+
+
 def pot_unrec_stop(now=None):
     """1.8.5 (g4): the POT_UNREC_MAX-th unrecognised open time page in a row: stopped_unexpected, as before, with its
-    self re-arm due at the back-off's next step. Only the run's first stop alerts the pilot (portal, ntfy)."""
+    self re-arm due at the back-off's next step. Only the run's first stop alerts the pilot (portal, ntfy). 1.8.5
+    (g4): on the admin (pot_rearm_on) the stop of before 1.8.5: its own note, no self re-arm, his Re-arm."""
     now = time.time() if now is None else now
+    if not pot_rearm_on():
+        S.pop("pot_rearm", None)
+        log.info("open time page not recognised %d times in a row: stopped; press Re-arm", POT_UNREC_MAX)
+        set_machine("stopped_unexpected", POT_UNREC_NOTE)
+        return
     step = _pot_rearm_rec()[0] + 1
     at = _pot_rearm_due(now, step)
     _pot_rearm_put(step=step, at=at, good=0, good_at=None)
@@ -15567,8 +15586,9 @@ def pot_rearm_reset(why, retime=False):
 def _pot_rearm_pending(now):
     """1.8.5 (g4): (step, at) of the unrecognised open time page's stop when it is the Watcher's stop now; None for
     any other state or stop. A stop of this kind with no self re-arm pending (from before 1.8.5, or a restart in the
-    middle of its login) gets the back-off's step from now, and its note says when."""
-    if S.get("machine") != "stopped_unexpected" or not pot_unrec_note_is(S.get("note")):
+    middle of its login) gets the back-off's step from now, and its note says when. 1.8.5 (g4): None on the admin
+    (pot_rearm_on): his stop of this kind waits for his Re-arm, as before 1.8.5."""
+    if not pot_rearm_on() or S.get("machine") != "stopped_unexpected" or not pot_unrec_note_is(S.get("note")):
         return None
     step, at = _pot_rearm_rec()
     if at is None:
