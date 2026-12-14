@@ -842,6 +842,9 @@ def test_the_pot_and_tradeboard_sensors_keep_their_rows(tmp_path, monkeypatch):
     keeps its rows under cap_attrs' 12 KB, at most one fewer."""
     from test_sensor_size import HA_OWN, LIMIT, _attr_topics, _fill, _load, _pot_row
     W, fake = _load(tmp_path, monkeypatch)
+    # 1.8.5 (t): the Watcher's day is the rows' own November (fixed Nov 12 to 15 trips; _fill files the schedule months
+    # around local_now): on the real clock December's file had no November, so the rows read 'No sched'
+    monkeypatch.setattr(W, "local_now", lambda: datetime(2026, 11, 6, 12, 0))
     monkeypatch.setattr(W, "SMART_FILE", str(tmp_path / "smart.json"))
     mk = f"{W.row_date('12Nov'):%Y-%m}"  # the bid month of the busy month's rows, a line month here
     (tmp_path / "smart.json").write_text(json.dumps(dict(RAW, month_types={mk: "line"})))
