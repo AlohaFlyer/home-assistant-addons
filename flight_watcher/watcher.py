@@ -8454,10 +8454,13 @@ def close_in_eve():
 
 def close_in_next_pick():
     """1.8.5 (g6): (BCID, how) of the next bid period's close-in folder on a bid period's last day (close_in_eve), else
-    (None, ''). Learned (its page already read as an open time page of the pilot's category, S close_in_next), named
-    by a menu or pot page read anyway for that period (S close_in_named, close_in_scan), or derived +1 from today's
-    trusted folder (008.153 -> 008.154), like the pot's BCIDs. Never a regular pot's, the next month's pot pick or
-    today's close-in folder; a BCID resting after CLOSE_IN_BAD_MAX bad reads is skipped. No FLICA load."""
+    (None, ''). In pot_pick's order: named by a menu or pot page read anyway for that period (S close_in_named,
+    close_in_scan), else learned (its page already read as an open time page of the pilot's category, S
+    close_in_next), else derived +1 from today's trusted folder (008.153 -> 008.154). Never a regular pot's, the next
+    month's pot pick or today's close-in folder; a BCID resting after CLOSE_IN_BAD_MAX bad reads is skipped. 1.8.5
+    (g6): review R1: the menu's name first, so a menu that names the period's folder later on its eve replaces a
+    guess already read (its first read is its baseline), never a guess kept while the named folder goes unread. No
+    FLICA load."""
     edge = close_in_eve()
     if not edge:
         return None, ""
@@ -8473,7 +8476,7 @@ def close_in_next_pick():
         pre, suf = ci.split(".")
         derived = f"{pre}.{int(suf) + 1:0{len(suf)}d}"
     now = time.time()
-    for b, how in ((st.get("bcid") if st.get("verified") else None, "learned"), (named, "menu"), (derived, "derived")):
+    for b, how in ((named, "menu"), (st.get("bcid") if st.get("verified") else None, "learned"), (derived, "derived")):
         if b and b not in taken and not (_num(rest.get(b)) and now < rest[b]):
             return b, how
     return None, ""
@@ -8510,8 +8513,8 @@ def close_in_scan(html, via):
     if ci.get("bcid") != b:
         log.info("close-in folder found on the %s: BCID %s ('%s'); its open time page is read next, GET only", via, b,
                  next(f["text"] for f in found if f["bcid"] == b))
-        for k in ("verified", "verified_at", "bad", "baseline"):  # a new folder: its own baseline, no alert storm
-            ci.pop(k, None)
+        for k in ("verified", "verified_at", "bad", "baseline", "eve_guess"):  # a new folder: its own baseline
+            ci.pop(k, None)  # (no alert storm); 1.8.5 (g6): a folder named is no guess
         ci.update(bcid=b, via=via, found_at=now_iso())
         S["close_in_bcid"] = None  # drafts and the request list wait for its page to read
     return b
@@ -8552,10 +8555,12 @@ def close_in_menu_read(fl):
     does not name the folder is logged and kept privately (CAPTURE_DIR/menu_closein.html, session token masked) so
     its shape can be checked. FW-0064: the same menu is scanned for a crew-to-crew trades page (trade_pages_scan, never
     followed). Returns (the BCID found or None, kind): kind is 'ok', or 'killed' / 'expired' / 'blocked' when a menu
-    page said so (the caller ends the pass as the pot loop does)."""
+    page said so (the caller ends the pass as the pot loop does). 1.8.5 (g6): review R1: a folder taken over from its
+    eve's read as a guess (S close_in eve_guess, _close_in_roll) is not settled until a menu page reads."""
     ci = S.setdefault("close_in", {})
     periods = _close_in_periods()  # 1.8.2 (R4A-1): today's bid period, whatever the Pot month select
     settled = ci.get("verified") and (not periods or ci["bcid"].split(".")[-1] in periods)  # a new bid period: look again
+    settled = settled and not ci.get("eve_guess")  # 1.8.5 (g6): review R1
     if time.time() - ci.get("menu_at", 0) < (CLOSE_IN_RECHECK_S if settled else CLOSE_IN_GAP_S):
         return None, "ok"
     ci["menu_at"] = time.time()
@@ -8577,6 +8582,7 @@ def close_in_menu_read(fl):
                 stop = kind
                 break
             continue
+        ci.pop("eve_guess", None)  # 1.8.5 (g6): review R1: a menu read: what it names (or not) settles the guess
         trade_pages_scan(html, how)  # FW-0064: a page listing crew-to-crew trades, if the menu names one
         b = close_in_scan(html, how)
         if b:
@@ -8614,13 +8620,15 @@ def _close_in_cached(regular, last=None, b=None):
 
 
 def _close_in_page_ok(html):
-    """(its open time page reads as one of the pilot's category (OPTS category_check), its text)."""
+    """1.8.5 (g6): (its open time page reads as one of the pilot's category (OPTS category_check), its text), for
+    today's close-in folder and the next period's on its eve. No FLICA load."""
     text = visible_text(html)
     cat = [c.lower() for c in (OPTS.get("category_check") or "").split()]
     return is_pot_page(html) and all(c in text for c in cat), text
 
 
 def _close_in_next_state():
+    """1.8.5 (g6): S close_in_next (the next bid period's close-in folder on its eve), {} when there is none."""
     st = S.get("close_in_next")
     return st if isinstance(st, dict) else {}
 
@@ -8677,7 +8685,10 @@ def _close_in_rows(fl, b, html, st, regular, full=False, moved_from=(), eve=Fals
 def _close_in_roll():
     """1.8.5 (g6): at the next bid period's first day, its folder read on its eve (S close_in_next, verified) becomes
     the close-in folder with its baseline and last rows, so a trip that came after the eve's last read alerts at the
-    first check (R4A-3) and no menu read is needed to find it. A record of another period is dropped. No FLICA load."""
+    first check (R4A-3) and no menu read is needed to find it. A record of another period is dropped. No FLICA load.
+    1.8.5 (g6): review R1: a folder no menu named on its eve (learned or derived +1, a guess) is not settled
+    (close_in_menu_read) until the next menu read, due CLOSE_IN_GAP_S after the last one as before 1.8.5 (a new bid
+    period's folder was looked for then too), so a menu that names another folder for the period replaces it."""
     st = S.get("close_in_next")
     if st is None:
         return
@@ -8694,9 +8705,11 @@ def _close_in_roll():
         return
     log.info("close-in folder of %s: %s, read on its eve, takes over from %s (its baseline: %s pairings)",
              month_name(this), b, ci.get("bcid") or "none", len(st.get("baseline") or ()))
-    for k in ("verified_at", "bad", "via", "found_at", "baseline"):
+    for k in ("verified_at", "bad", "via", "found_at", "baseline", "eve_guess"):
         ci.pop(k, None)
     ci.update(bcid=b, verified=True, verified_at=st.get("verified_at") or now_iso(), via="eve read", found_at=now_iso())
+    if st.get("how") != "menu":
+        ci["eve_guess"] = True  # 1.8.5 (g6): review R1: the menu is read at the new period's gap, not a day later
     if st.get("baseline") is not None:
         ci["baseline"] = list(st["baseline"])
     S["close_in_bcid"] = b
@@ -8735,7 +8748,7 @@ def close_in_check(fl, pot_all, full=False, moved_from=()):
 
 
 def _close_in_today(fl, regular, full=False, moved_from=()):
-    """close_in_check's read of today's bid period's folder (S close_in): (rows, kind)."""
+    """1.8.5 (g6): close_in_check's read of today's bid period's folder (S close_in), as before 1.8.5: (rows, kind)."""
     ci = S.setdefault("close_in", {})
     if not ci.get("bcid") or ci.get("verified"):
         _, kind = close_in_menu_read(fl)
@@ -8769,8 +8782,8 @@ def _close_in_today(fl, regular, full=False, moved_from=()):
         if ci["bad"] >= CLOSE_IN_BAD_MAX:
             log.info("close-in BCID %s dropped; the menu is read again", b)
             ci["rejected"] = (ci.get("rejected") or [])[-4:] + [b]
-            for k in ("bcid", "verified", "verified_at", "bad", "via", "found_at", "menu_at", "baseline"):
-                ci.pop(k, None)
+            for k in ("bcid", "verified", "verified_at", "bad", "via", "found_at", "menu_at", "baseline", "eve_guess"):
+                ci.pop(k, None)  # 1.8.5 (g6): eve_guess too
             S["close_in_bcid"] = None
             CLOSE_IN_LAST.update(bcid=None, at=0.0, rows={})
             return {}, "ok"

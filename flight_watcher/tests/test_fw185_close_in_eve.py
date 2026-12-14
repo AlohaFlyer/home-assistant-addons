@@ -41,12 +41,14 @@ def _periods(W):
             json.dump({"start": a, "end": b, "cols": [], "rows": []}, f)
 
 
-def _watcher(mk, inst, t, pages, menu, details=()):  # noqa: F811
+def _watcher(mk, inst, t, pages, menu, details=(), real=()):  # noqa: F811
     """A Watcher (This month) whose pairing pages are real reads (pot_details, enrich): the rows in `details` have
-    their pairing pages on hand already, so any pairing page load in a check shows in its loads."""
+    their pairing pages on hand already, so any pairing page load in a check shows in its loads. 1.8.5 (g6) review:
+    menu may be a callable (the menu now), real names more reads left real (requests_check: empty request lists).
+    A page may be an Exception (the read fails)."""
     W = mk(inst, t=t)
     for f in STUBS:
-        if f not in ("pot_details", "enrich"):
+        if f not in ("pot_details", "enrich", *real):
             setattr(W, f, lambda *a, **k: None)
     W.crew_index_check = lambda *a, **k: "ok"
     W.S["pot_month"], W.S["pot_urls"] = "This month", {}
@@ -56,9 +58,13 @@ def _watcher(mk, inst, t, pages, menu, details=()):  # noqa: F811
 
     def answer(u):
         if "leftmenu" in u:
-            return menu
+            return menu() if callable(menu) else menu
         if "opentimepot" in u:
             return pages.get(W.bcid(u), NOT_OPEN)
+        if "mobileotrequest" in u:
+            return "<html><body>open time requests</body></html>"  # an empty request list
+        if "TB_MyRequests" in u:
+            return "<html><body>my requests</body></html>"
         return "<html><body>Check In: 08:00</body></html>"
     return W, real_fl(W, answer)
 
@@ -240,3 +246,162 @@ def test_the_flica_accounting_counts_the_eves_page_on_each_instance(mk, hunt):  
     room = 480 - 4 * A.SCHED_TRIES_PER_READ - A.GATE_CHECK_TOKENS - A.ADMIN_OPT_RESERVE_H - (12 if hunt else 0)
     assert A.host_pace_s() == pytest.approx(A.pot_pages() * 3600 / room) and A.host_pace_s() > before
     assert A.budget_pace_s() == 0 and A.opt_cap() is None  # the admin has no budget of his own
+
+
+# ---------------------------------------------------------------- 1.8.5 (g6) review
+def _eve(mk, t, pages, menu, real=()):  # noqa: F811
+    """Ryan's Watcher on December's last bid days: December's pot 003.153 and close-in folder 008.153 (the menu names
+    December's), January's derived close-in folder 008.154."""
+    pages = {"003.153": page(DEC), "003.154": page(JAN), "008.153": page(DEC_CI), "008.154": page([("H3931", "01Jan")]),
+             **pages}
+    W, fl = _watcher(mk, "", t, pages, menu, details=_keys(DEC + DEC_CI), real=real)
+    return W, fl, pages
+
+
+def _menu_reads(W, loads):
+    return [u for u in loads if "leftmenu" in u]
+
+
+def test_a_menus_name_on_the_eve_replaces_a_guess_already_read(mk):  # noqa: F811
+    """Review R1 (pot_pick's order: the menu's name first). Dec 31 00:10 reads January's derived 008.154 (an open time
+    page of the category, so learned). The day's menu read (Dec 31 12:10, a day after Dec 30's) names January's
+    close-in folder 009.154: that check reads 009.154 (its first read is its baseline: no alert), never 008.154 again.
+    Jan 1 it is the close-in folder with that baseline (no menu read needed), so a trip that came to it overnight
+    alerts at the first check. Before the fix the guess was kept and rolled over; the menu's folder was read a day
+    later as a first read, so that trip never alerted."""
+    menu = {"m": _menu(("December", "003.153", "008.153"))}
+    W, fl, pages = _eve(mk, at(2026, 12, 30, 12, 5), {"009.154": page([("H3961", "01Jan")])}, lambda: menu["m"])
+    _, loads, _ = _check(W, fl, at(2026, 12, 30, 12, 5))
+    assert len(_menu_reads(W, loads)) == 1  # the day's menu read
+    _, loads, ot = _check(W, fl, at(2026, 12, 31, 0, 10))
+    assert ot == ["003.153", "008.153", "008.154"] and not _menu_reads(W, loads)
+    assert (W.S["close_in_next"]["how"], W.S["close_in_next"]["verified"]) == ("derived", True)
+    menu["m"] = _menu(("December", "003.153", "008.153"), ("January", "003.154", "009.154"))
+    _, loads, ot = _check(W, fl, at(2026, 12, 31, 12, 10))
+    assert len(_menu_reads(W, loads)) == 1 and W.S["close_in_named"]["154"] == "009.154"
+    assert ot == ["003.153", "008.153", "009.154"]
+    st = W.S["close_in_next"]
+    assert (st["bcid"], st["how"], st["verified"], st["baseline"]) == ("009.154", "menu", True, ["H3961|01Jan"])
+    assert _new(W) == []
+    _, _, ot = _check(W, fl, at(2026, 12, 31, 12, 20))
+    assert ot == ["003.153", "008.153", "009.154"]
+    pages["009.154"] = page([("H3961", "01Jan"), ("H3962", "01Jan")])  # came overnight
+    _, loads, ot = _check(W, fl, at(2027, 1, 1, 0, 10))
+    assert ot == ["003.154", "009.154"] and not _menu_reads(W, loads)  # named by the menu: settled
+    assert (W.S["close_in"]["bcid"], W.S["close_in_bcid"]) == ("009.154", "009.154")
+    assert not W.S["close_in"].get("eve_guess") and _new(W) == [("H3962", "close-in", "closein")]
+
+
+def test_a_guess_taken_over_at_the_new_period_is_settled_by_the_next_menu_read(mk):  # noqa: F811
+    """Review R1: a folder read on its eve as a guess (derived +1: no menu named one for January) becomes the close-in
+    folder at January's first day, but not settled: the menu is read again CLOSE_IN_GAP_S (6 h) after its last read,
+    as before 1.8.5 when a new bid period's folder was looked for then, not a day later. A folder the menu names for
+    January then replaces the guess (its own baseline); one that names none settles it (a menu read a day)."""
+    menu = {"m": _menu(("December", "003.153", "008.153"))}
+    W, fl, pages = _eve(mk, at(2026, 12, 30, 20), {"009.154": page([("H3961", "01Jan")])}, lambda: menu["m"])
+    _check(W, fl, at(2026, 12, 30, 20))
+    _check(W, fl, at(2026, 12, 31, 0, 10))
+    _, loads, _ = _check(W, fl, at(2026, 12, 31, 20, 5))  # the day's menu read names no January folder
+    assert len(_menu_reads(W, loads)) == 1 and W.S["close_in_next"]["how"] == "learned"  # 008.154, verified
+    menu["m"] = _menu(("December", "003.153", "008.153"), ("January", "003.154", "009.154"))  # after the eve's
+    _, loads, ot = _check(W, fl, at(2027, 1, 1, 0, 10))  # 4 h after the last menu read: not yet
+    assert ot == ["003.154", "008.154"] and not _menu_reads(W, loads)
+    assert (W.S["close_in"]["bcid"], W.S["close_in"]["via"]) == ("008.154", "eve read")  # a guess: not settled
+    _, loads, ot = _check(W, fl, at(2027, 1, 1, 2, 10))  # 6 h after it: the menu names January's 009.154
+    assert len(_menu_reads(W, loads)) == 1 and ot == ["003.154", "009.154"]
+    assert (W.S["close_in"]["bcid"], W.S["close_in_bcid"]) == ("009.154", "009.154")
+    assert not W.S["close_in"].get("eve_guess") and _new(W) == []  # its first read: its baseline
+    _, loads, ot = _check(W, fl, at(2027, 1, 1, 8, 20))
+    assert not _menu_reads(W, loads) and ot == ["003.154", "009.154"]  # settled: a menu read a day
+
+    menu["m"] = _menu(("December", "003.153", "008.153"))  # the same, with a menu that never names January's
+    W, fl, pages = _eve(mk, at(2026, 12, 30, 20), {}, lambda: menu["m"])
+    for t in (at(2026, 12, 30, 20), at(2026, 12, 31, 0, 10), at(2026, 12, 31, 20, 5), at(2027, 1, 1, 0, 10)):
+        _check(W, fl, t)
+    _, loads, ot = _check(W, fl, at(2027, 1, 1, 2, 10))
+    assert len(_menu_reads(W, loads)) == 1 and ot == ["003.154", "008.154"]
+    assert W.S["close_in"]["bcid"] == "008.154" and not W.S["close_in"].get("eve_guess")
+    _, loads, _ = _check(W, fl, at(2027, 1, 1, 8, 20))
+    assert not _menu_reads(W, loads)
+
+
+CAPTCHA = '<html><body><div class="g-recaptcha"></div>I am not a robot</body></html>'
+BLOCKED = "<html><body>Please enter the verification code</body></html>"
+KILLED = "<html><body>A new session under this account was detected</body></html>"
+EXPIRED = "<html><body>Your session has expired</body></html>"
+
+
+@pytest.mark.parametrize("stop, res", [(KILLED, "killed"), (EXPIRED, "needs_login"), (BLOCKED, "stop"),
+                                       (CAPTCHA, "stop")])
+def test_a_stop_page_on_the_eves_read_ends_the_pass(mk, stop, res):  # noqa: F811
+    """Review G6-T1: a stop page on the next period's folder ends the pass like one on today's folder: a session taken
+    over elsewhere yields ('killed'), an expired one logs in again, a captcha or MFA page stops the Watcher (never
+    answered). No page is loaded after it in that check (CLAUDE.md: one FLICA session, never past a CAPTCHA)."""
+    W, fl, pages = _eve(mk, at(2026, 12, 31, 0, 10), {}, _menu(("December", "003.153", "008.153")))
+    ran = []
+    W.tradeboard_check = lambda *a, **k: ran.append(1)  # a read after the close-in folders
+    assert _check(W, fl, at(2026, 12, 31, 0, 10))[0] == "ok" and ran == [1]
+    pages["008.154"] = stop
+    r, loads, ot = _check(W, fl, at(2026, 12, 31, 0, 20))
+    assert r == res and ot == ["003.153", "008.153", "008.154"] and ran == [1]
+    assert W.bcid(loads[-1]) == "008.154"  # its page was the check's last load
+    if res == "stop":
+        assert W.S["machine"] == "stopped_unexpected" and "close-in" in W.S["note"]
+
+
+def test_hunting_the_eves_folder_is_read_at_most_every_close_in_read_s(mk):  # noqa: F811
+    """Review G6-T2: hunting, the next period's folder keeps today's limit (FW-0035: at most every CLOSE_IN_READ_S,
+    the 12 an hour close_in_h counts for each folder, 24 on the eve), never a load each check; between its reads the
+    rows of its last good read stay in the pot."""
+    W, fl, pages = _eve(mk, at(2026, 12, 31, 0, 10), {}, _menu(("December", "003.153", "008.153")))
+    W.FLAGS["hunt"] = True
+    t, seen = at(2026, 12, 31, 0, 10), []
+    for i in range(7):
+        _, _, ot = _check(W, fl, t + 60 * i)
+        seen.append((ot.count("008.153"), ot.count("008.154")))
+        rows = W.MQ.last(f"{W.T}/pot/state")["pairings"]
+        assert {r["pairing"] for r in rows if r.get("src") == "C"} == {"H3941", "H3931"}
+    assert seen[:5] == [(1, 1)] + [(0, 0)] * 4 and [b for _, b in seen].count(1) == 2  # read again after 5 min
+    assert W.close_in_h() == 24.0
+
+
+@pytest.mark.parametrize("fail", [RuntimeError("timeout"), "<html><body>Bid period not available</body></html>",
+                                  "<html><body>Please wait</body></html>"])
+def test_a_failed_eve_read_leaves_its_finds_alone(mk, fail):  # noqa: F811
+    """Review G6-T3: when the next period's folder's read fails (an error, a page that is no open time page, a page
+    classify skips), today's folder's read, which files its finds under the same key, never stamps the eve's finds
+    gone: they stay open and in the pot until a good read of their folder says otherwise."""
+    W, fl, pages = _eve(mk, at(2026, 12, 31, 0, 10), {}, _menu(("December", "003.153", "008.153")))
+    _check(W, fl, at(2026, 12, 31, 0, 10))  # its baseline
+    pages["008.154"] = page([("H3931", "01Jan"), ("H3932", "01Jan")])
+    _check(W, fl, at(2026, 12, 31, 0, 20))
+    assert _new(W) == [("H3932", "close-in", "closein")] and _find(W, "H3932|01Jan")["gone_at"] is None
+    pages["008.154"] = fail
+    res, _, ot = _check(W, fl, at(2026, 12, 31, 0, 30))
+    assert res == "ok" and ot == ["003.153", "008.153", "008.154"]
+    assert _find(W, "H3932|01Jan") == {"month": "closein", "gone_at": None}
+    rows = W.MQ.last(f"{W.T}/pot/state")["pairings"]
+    assert {r["pairing"] for r in rows if r.get("src") == "C"} == {"H3941", "H3931", "H3932"}
+
+
+def test_the_eves_folder_loads_no_request_list(mk):  # noqa: F811
+    """Review G6-T4: with the request lists read for real (each check forced), Dec 31 loads exactly one more FLICA
+    page a check than Dec 30, the next period's open time page: its request list is never read (only today's
+    folders' lists: December's pot and close-in folders), before or after it is trusted."""
+    W, fl, pages = _eve(mk, at(2026, 12, 30, 12), {}, _menu(("December", "003.153", "008.153")),
+                        real=("requests_check",))
+
+    def run(t):
+        W.S["req_force"] = True
+        return _check(W, fl, t)[1]
+
+    def lists(loads):
+        return sorted(W.bcid(u) for u in loads if "mobileotrequest" in u)
+    run(at(2026, 12, 30, 12))
+    run(at(2026, 12, 30, 12, 10))
+    dec30 = run(at(2026, 12, 30, 12, 20))
+    assert lists(dec30) == ["003.153", "008.153"]
+    for t in (at(2026, 12, 31, 0, 10), at(2026, 12, 31, 0, 20)):
+        dec31 = run(t)
+        assert lists(dec31) == ["003.153", "008.153"] and len(dec31) == len(dec30) + 1
+    assert W.S["close_in_next"]["verified"]
