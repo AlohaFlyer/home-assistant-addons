@@ -80,7 +80,7 @@ import pdbshare as PS
 import mirror as MR  # 1.8.0: the FLICA mirror (ingress page flica)
 import opendays as OD  # 1.8.4: the pot alerts' open days filter
 
-VERSION = "1.8.4"
+VERSION = "1.8.5"
 BASE = "https://ha2.flica.net"
 DATA = os.environ.get("FLIGHT_WATCHER_DATA", "/data")
 STATE_FILE = f"{DATA}/state.json"
@@ -3390,7 +3390,7 @@ def enrich(fl, ev):
     """One read-only GET of the pairing's mobile detail page: captain name, block, credit,
     soft time (credit minus block). Never clicks or submits. Failure leaves the row as is."""
     try:
-        url = detail_url(ev)
+        url = detail_url(ev, local_now().date())  # 1.8.5 (t): the year from the Watcher's HST day, not the UTC day
         if url and not (SUB.safe_get(url) and SM.safe_get(url)):
             log.info("detail %s: url refused by safe_get, skipped", ev.get("pairing"))
             url = None
@@ -9762,7 +9762,7 @@ def tradeboard_check(fl, full=False):
             if classify(html) != "ok":
                 log.info("tradeboard %s: %s, skipped", n, classify(html))
                 continue
-            picks = TB.parse_pickups(html)
+            picks = TB.parse_pickups(html, local_now().date())  # 1.8.5 (t): the row years from the HST day
             note_own(visible_text(html))  # 0.8.5: the header names Ryan with his employee number
             if not TB.has_rows(html):
                 if not S.get("tb_raw_logged2"):
@@ -14424,7 +14424,7 @@ def pickup_check(fl, full=False):
         if now < p.get("next", 0) and not full:
             continue
         row = DB.find_row(k)
-        url = row and (row.get("detail_url") or detail_url(row))
+        url = row and (row.get("detail_url") or detail_url(row, local_now().date()))  # 1.8.5 (t): HST day
         if not url:
             pend.pop(k, None)
             continue
