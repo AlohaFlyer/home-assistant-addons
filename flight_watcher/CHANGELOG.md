@@ -1,5 +1,83 @@
 # Changelog
 
+## 1.8.6
+
+Ryan's pay audit request (Dec 15, 2026): sick leave paid at the original trips' credit, from the sick bank and then
+from vacation once the Chief Pilot has approved that, and accurate January paycheck forecasts. The schedule card and
+the versions file the Watcher writes for it (versions.py); no FLICA, portal contract or option change.
+
+### The sick bank on the schedule card
+
+- Each SICK block on the live month shows the trip it replaced and that trip's credit, found in the stored schedule
+  versions (the pairing the versions last showed on those days before they turned SICK; a code such as VAC in between
+  clears it). Its first day carries the credit, its pay at the month's rate, and a tag: sick bank, sick+vac, vacation,
+  or bank out. The tooltip cites PWA 12.B.6.a (paid and credited what the trip would have paid), 12.C.4.b (the rest of
+  the Flight Grouping) and 12.B.1.
+- A new Sick item in the hours totals: the bid period's sick at the original trips' credit, checked against FLICA's
+  Other credit, with the sick bank and vacation hours that pay it.
+- Where the pay comes from: the pay model's new optional leave attribute (as_of: the advice date, sick: the sick bank
+  on it, acc_sick: a sick month's accrual, default 0, vac_ok: the date the Chief Pilot approved vacation for sick).
+  A month's sick comes off on its true-up (the 22nd of the next month); a month's accrual (7.50 h, PWA 12.A.1.a) posts
+  on the first advance after that, both only when after as_of. The bank pays first; the rest is vacation with an
+  approval on file, else shown as not covered. The tooltip also gives the worst case (no accrual posting in time),
+  what is left in the bank, and that vacation used for sick lowers the unused vacation paid on Feb 22 (PWA 6.D.1).
+- The true-up check's tooltip says how much sick it pays and from which bank, and when Other does not count it, how
+  much of the known sick credit the estimate leaves out (what counting it would add: the per-check model prices
+  FLICA's month credit the card does not price as far as it goes, and never pays under the 75:00 MMG).
+- A day paid without flying keeps its pay in the row (Ryan, Dec 15: "leave the paygross and paynet in those columns
+  even when they were converted to sick pay or vacation pay"): a sick block's first day shows its trip's credit pay in
+  Pay-Gross and Pay-Net, and each VAC day its 4:00 (PWA 6.J.1.c), on every card. The rows now add up to the month's
+  Pay-Gross whenever Other is counted; the totals themselves are unchanged.
+- Display only: FLICA's month credit already holds the sick credit, and Other prices it into Credit, Pay-Gross and the
+  checks; nothing is added twice. A pilot's card (no pay model) shows the trips and their credit, not the bank.
+
+### Review fixes (adversarial review of the sick bank, Dec 15)
+
+- A sick block whose trip credit is not on file (the versions file still loading or without the trip) was debited as
+  0 h: the row said "sick bank" with an empty "Paid from", and every later month's bank came out too high. Now its
+  debit and every later one are unknown: the row is tagged "sick", and no bank split, bank figures or "Next" show.
+- The versions file kept only the award and the latest 24 versions, so after a busy month a sick day could be credited
+  with the awarded trip instead of the one it replaced (a trade in between had been dropped). versions.published now
+  also keeps, for each day that turned SICK, the version that last set the day and the one where it turned SICK
+  (sick_pins, the card's own walk); the card finds the same trip as on every version.
+- A sick trip across the bid period's edge counted its whole credit in both months, so the bank was debited twice.
+  Each month now takes its part (fwSplit, each duty in the bid period of its HST departure, PWA 4.A; by block share
+  without the duties' credit, an estimate; with no duties on file the bid period of its first day takes it all). The
+  bid period of the trip's first day decides (a page's item can end at its last row), and both months use the same
+  stored duties (every month's versions), so the parts always add up to the trip. FLICA lists a pairing on its first
+  day only, so the next month's page may never show a trip begun before it: the months are walked oldest first
+  (fwSickChain), and the trip goes on the next month's SICK days through its last day (it replaces any older trip or
+  code the walk kept there, and two SICK blocks over it count it once; a trip or code starting on its last day, back to
+  back, stays beside it: a trip's credit counts too, a code there leaves the block unknown); with no SICK day of it
+  there the trip's own month keeps its part. With no duties on file the next month's SICK days
+  over it count 0:00 (its first day's month took it all), not unknown.
+- The rest of a trip in a second sick block counts 0 h (each trip once); sick in the middle of a trip still on the
+  schedule has its credit shown as not on file (the part not flown is not known). A sick block with a day SICK from the
+  month's first version, or cleared by another code before it turned SICK, is unknown too (never the known part
+  alone; the row names the day, also in a block that is otherwise the rest of a trip counted before), and so is SICK,
+  then another code, then SICK again. The Sick total then reads "?" (or
+  "h + ?") instead of a short figure. The schedule month itself counts as the newest version, so a trip turned SICK
+  while the stored versions wait for a new trip's times is still found; sick_pins also keeps the version that last set
+  each day not SICK yet, so a trimmed versions file gives the same answer before the SICK version is stored.
+- The Sick total's bank chain lists every step from the advice (earlier months' bank debits and accruals, the bank
+  part only), so it adds up to the figure before the month's debit; a month whose schedule is not on file is named as
+  counted with no sick. "Next" names the next bid month's true-up and counts the accruals that post before it. When
+  Other is not counted (no FLICA month credit, a PAYP of unknown credit), neither the row nor the Sick total says the
+  sick credit is inside it; they say whether the true-up estimate is short of the known sick credit, and by how much
+  (only the admin's per-check model adds FLICA's month credit the card does not price, under the 75:00 MMG floor, both
+  at the month's own rate as the check prices them; a pilot's card adds nothing; a PAYP estimate holds it; a true-up
+  already on a pay stub has no estimate to be short).
+- The check tooltip's tax year note follows fwgCheck's own rule (no tax_year on the pay model: its own tables serve
+  every year).
+
+### January paychecks: the 2027 federal tables
+
+- A check in 2027 now uses the IRS Publication 15-T (2027) Percentage Method tables for automated payroll (annual,
+  Worksheet 1A; line 1g folded in as the pay model does) with the 2027 limits, instead of the pay model's 2026 tables.
+  The check tooltip says so. Until 1.8.6 a 2027 check withheld by the 2026 tables.
+- tests/test_fw185_imp_travel.py: its January check (a 2027 check on a 2026 pay model) now takes the 2027 table, so its
+  pinned federal and net figures changed; nothing else in it.
+
 ## 1.8.5
 
 Fixes from the live check of 1.8.2 on Pako (Dec 13, 2026), Ryan's pay forecast request (Dec 13) and the close-in
