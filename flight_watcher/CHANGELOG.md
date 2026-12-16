@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.8.7
+
+Ryan (Dec 16, 2026): "When you mark something down as paid with sick bank, can you also do the math and show how much
+is remaining after that trip and mark it on that line in an easy to understand way". The schedule card only; no
+FLICA, portal contract, option or Watcher change.
+
+- Each SICK block's line now shows, right after its tag in the Layover column, the sick bank left once that trip's
+  credit comes off: "sick bank · 63:08 left". The blocks are debited in date order on the month's true-up (the 22nd
+  of the next month, PWA 12.B.1), with any accrual expected before then counted (PWA 12.A.1), exactly as the 1.8.6
+  ledger (fwSickLedger) already worked it; this shows its running figure on the line instead of only in the tooltip.
+- When a trip empties the bank the line says what pays the rest: "bank empty, 3:09 from vacation" (orange) once the
+  Chief Pilot has approved vacation, or "bank empty, 3:09 short" (red) with no approval on file.
+- Its tooltip gives the bank before and after in decimal hours (as the pay advice shows them), the advice date the
+  debit lands on, and, where an accrual is counted, the figure if none posts.
+- Admin only, like the 1.8.6 ledger: the pay model is Ryan's, so a pilot's card or portal never shows it. Nothing
+  shows for a block the ledger cannot price (a trip's credit not on file) or one that takes nothing off (the rest of
+  a trip counted with the block before it). Display only: no total changes.
+
 ## 1.8.6
 
 Ryan's pay audit request (Dec 15, 2026): sick leave paid at the original trips' credit, from the sick bank and then
