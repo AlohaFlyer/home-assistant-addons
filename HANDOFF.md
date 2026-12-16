@@ -10,7 +10,10 @@ The pay model task must keep `leave` current from each advice (Sick, Banked Vaca
 2027 federal tables when it moves `tax_year` to 2027 (with tax_year 2027 the model's own tables apply again). An
 adversarial review's fixes are in (CHANGELOG 1.8.6 "Review fixes"): unknown credit is never debited as 0, the versions
 file also keeps the versions each SICK day needs (versions.sick_pins), and a trip across the bid period edge counts
-its part in each month.
+its part in each month. Seven review rounds in all (Dec 15 to 16): the months are walked oldest first (fwSickChain) so
+a trip the next page never lists still gives that month its part; the row, Sick total and check say how much of the
+known sick credit the estimate leaves out (75:00 MMG floor, the month's own rate). The live December render stayed the
+same through every round (figures kept out of git).
 
 **Dec 14 (kept for history): 1.8.4 was live on Pako HI (installed Nov 25); 1.8.5 waited in its PR.** 1.8.4 holds 1.8.2 (the pot, Reserve Grid and requests follow the bid month; the schedule's other months kept
 fresh; the refresh button) and 1.8.3 / 1.8.4. Live check of 1.8.2 on 1.8.4 (Dec 13, read only, a six-lens workflow and a
