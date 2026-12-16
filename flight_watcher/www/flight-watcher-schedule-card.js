@@ -254,11 +254,13 @@ const fwsPay = (yy, mm0, dd) => { const t = new Date(Date.UTC(yy, mm0, dd)); con
 // its credit not on file, a day SICK from the first version on or cleared by another code before it turned SICK, or
 // the trip still on the schedule (sick in the middle of it: the part not flown is not on file). A day nothing was ever
 // on before it turned SICK adds nothing. The schedule month itself is the newest version (the stored ones can lag it
-// while a new trip's times are read). A trip's part in the next bid period (out, from its last day, last) is that
-// month's: fwSickTails gives it to that month's block over those days, else back to this one.
-// -> [{start, end, days, orig: [{trip, start, end, h (its credit here), full, ver, est, part, out, last}], h, cont,
-//    lost (days whose trip is not on file)}]
-const fwSickBlocks = (mon, vers, inP, bp, du) => {
+// while a new trip's times are read). A trip's part in the next bid period (out, through its last day, last) is that
+// month's: pre (the month before's fwSickOut) puts such a trip on this month's SICK days through its last day, since
+// FLICA lists a pairing on its first day only (this month's page never shows a trip begun before it), and fwSickChain
+// gives a part no month took back to the trip's own month.
+// -> [{start, end, days, orig: [{trip, start, end, h (its credit here), full, ver, est, part, out, last}], h, cont (all
+//    of it the rest of a trip counted before), rest (some days are), lost (days whose trip is not on file)}]
+const fwSickBlocks = (mon, vers, inP, bp, du, pre) => {
   const isP = (t) => /^[A-Z]\d{4}/.test(t || "");
   const blocks = ((mon && mon.items) || []).filter((it) => it && it.trip === "SICK" && FWG_ISO.test(it.start || ""))
     .map((it) => ({ start: it.start, end: it.end || it.start, days: fwsDays(it.start, it.end || it.start).filter(inP) }))
@@ -293,55 +295,61 @@ const fwSickBlocks = (mon, vers, inP, bp, du) => {
     }
     vi += 1;
   }
+  // the month before's trips across the edge: on their SICK days here the trip itself (it was on them when it turned
+  // SICK, so an older trip the walk kept there was gone), unless this page lists the trip (then it takes its own part)
+  for (const p of pre || []) for (const d of want) {
+    if (d > p.last) continue;
+    if (orig[d] && `${orig[d].trip}|${orig[d].start}` === `${p.trip}|${p.start}`) { p.taken = true; continue; }
+    orig[d] = { trip: p.trip, start: p.start, end: p.last, h: p.h, full: p.full, ver: p.ver, est: p.est, tail: true }; delete lost[d]; p.taken = true;
+  }
   const live = new Set(((mon && mon.items) || []).filter((it) => it && isP(it.trip)).map((it) => `${it.trip}|${it.start}`));
   const ok = (x) => x && typeof x.dep === "number" && typeof x.blk === "number";
-  const used = new Set();
-  return blocks.map((b) => {
+  const used = new Map();  // trip|start -> the block that counts it
+  return blocks.map((b, bi) => {
     const o = [], ls = []; let cont = false;
     for (const d of b.days) {
       const x = orig[d];
       if (!x) { if (lost[d]) ls.push(d); continue; }  // a day nothing was ever on (a day off) adds nothing
       const k = `${x.trip}|${x.start}`;
-      if (used.has(k)) { cont = true; continue; }
-      used.add(k);
+      if (used.has(k)) { if (used.get(k) !== bi) cont = true; continue; }
+      used.set(k, bi);
       const y = { trip: x.trip, start: x.start, end: x.end, h: x.h, full: x.h, ver: x.ver, est: false, part: "" };
-      if (live.has(k)) { y.h = null; y.part = "flown"; }
+      if (x.tail) { y.full = x.full; y.est = !!x.est; y.part = "tail"; }
+      else if (live.has(k)) { y.h = null; y.part = "flown"; }
       else if (x.h != null && bp && FWG_ISO.test(bp.from || "") && FWG_ISO.test(bp.to || "")) {
         const dd = [x.duties, (du || {})[k]].find((a) => Array.isArray(a) && a.length && a.every(ok));
         const sp = dd ? fwSplit(x.start, dd.map((u) => ({ dep: u.dep, blk: u.blk, tcrd: u.tcrd })), bp.from, bp.to, x.h, x.bl) : null;
         const home = bp.from <= x.start && x.start <= bp.to;
         if (sp && sp.cr != null) {
           if (!sp.whole) { y.h = sp.cr / 60; y.est = !!sp.est; y.part = "split"; }
-          if (sp.side === "after" && sp.outCr > 0) { y.out = sp.outCr / 60; y.last = fwgDay(x.start, Math.max(...dd.map((u) => Math.floor(u.dep / 1440)))); }
+          if (sp.side === "after" && sp.outCr > 0) {  // its last day: the last duty's arrival day (or the item's end)
+            y.out = sp.outCr / 60; const l = fwgDay(x.start, Math.max(...dd.map((u) => Math.floor((u.dep + u.blk) / 1440)))); y.last = l > x.end ? l : x.end;
+          }
         }
-        else if (!home || x.end > bp.to) { y.h = home ? x.h : 0; y.est = true; y.part = home ? "home" : "other"; }  // no duties on file: the bid period of its first day takes it all
+        else if (!home || x.end > bp.to) {  // no duties on file: the bid period of its first day takes it all
+          y.h = home ? x.h : 0; y.est = true; y.part = home ? "home" : "other";
+          if (home) { y.out = 0; y.last = x.end; }
+        }
       }
       o.push(y);
     }
     const h = ls.length ? null : o.length && o.every((x) => x.h != null) ? o.reduce((a, x) => a + x.h, 0) : !o.length && cont ? 0 : null;
-    return { start: b.start, end: b.end, days: b.days, orig: o, h, cont: cont && !o.length, lost: ls };
+    return { start: b.start, end: b.end, days: b.days, orig: o, h, cont: cont && !o.length && !ls.length, rest: cont, lost: ls };
   });
 };
-// a sick trip's part in the next bid period (PWA 4.A) when that month's schedule never lists the trip (FLICA lists a
-// pairing on its first day only, so a trip begun before the next page's first day is not on it): the next month's
-// sick block over its days there takes it (its own walk finds nothing under those days), else the trip's home block
-// keeps it, so the parts always add up to the trip. by: {YYYY-MM: blocks}, keys any order; next(k): the month after.
-const fwSickTails = (by, next) => {
-  for (const k of Object.keys(by || {}).sort()) {
-    const k2 = next(k), b2s = by[k2] || null;
-    for (const b of by[k] || []) for (const y of b.orig || []) {
-      if (!(y.out > 0) || y.h == null) continue;
-      const key = `${y.trip}|${y.start}`;
-      if (b2s && b2s.some((z) => (z.orig || []).some((x) => `${x.trip}|${x.start}` === key))) continue;  // it takes its own part
-      const t = b2s ? b2s.find((z) => z.days.some((d) => d <= y.last) && !(z.lost || []).length) : null;
-      if (t) {
-        const empty = !t.orig.length && !t.cont;  // its own walk found no trip at all: the tail is all of it
-        t.orig.push({ trip: y.trip, start: y.start, end: y.last, h: y.out, full: y.full, ver: y.ver, est: y.est, part: "tail" });
-        t.h = t.h != null ? t.h + y.out : empty ? y.out : null; t.cont = false;
-      }
-      else { y.h += y.out; y.part = y.part === "split" ? "" : y.part; b.h = b.h != null ? b.h + y.out : b.h; }
-      y.out = 0;
-    }
+// a month's sick trips that run into the next bid period (PWA 4.A): pre for the next month's fwSickBlocks. h: the part
+// there (0 when this month took it all)
+const fwSickOut = (blocks) => (blocks || []).flatMap((b) => (b.orig || []).filter((y) => y.last && y.h != null)
+  .map((y) => ({ trip: y.trip, start: y.start, last: y.last, h: y.out || 0, full: y.full, ver: y.ver, est: y.est, y, b, taken: false })));
+// every month's SICK blocks, oldest first, each month given the month before's trips across the edge; a part no month
+// took (the next month not walked, or no SICK day of it there) goes back to the trip's own month, so the parts always
+// add up to the trip. walk(k, pre) -> that month's fwSickBlocks; prev(k): the month before. -> {YYYY-MM: blocks}
+const fwSickChain = (keys, walk, prev) => {
+  const by = {}, outs = {};
+  for (const k of [...new Set(keys || [])].sort()) { by[k] = walk(k, outs[prev(k)] || []) || []; outs[k] = fwSickOut(by[k]); }
+  for (const p of Object.values(outs).flat()) {
+    if (!p.taken && p.h > 0) { p.y.h += p.h; if (p.y.part === "split") p.y.part = ""; if (p.b.h != null) p.b.h += p.h; }
+    p.y.out = 0;
   }
   return by;
 };
@@ -2673,17 +2681,15 @@ class FlightWatcherScheduleCard extends HTMLElement {
       // every month's stored duties of a trip (trip|start): both months of a trip across the edge split it alike
       const skDu = {};
       for (const vv of [vl, ...Object.values(VS || {}).map((x) => (x && x.versions) || [])]) for (const v of vv || []) for (const [k, r] of Object.entries((v && v.trips) || {})) if (r && Array.isArray(r.duties) && r.duties.length) skDu[k] = r.duties;
-      const sick1 = (k) => { const b = bpOf(k), inP = k === key ? inBp : (d) => b.from <= d && d <= b.to;
-        return k === key ? (!vsel && !awd0 ? fwSickBlocks(liveMon, vl, inP, b, skDu) : []) : SM[k] ? fwSickBlocks(SM[k], (VS[k] || {}).versions || [], inP, b, skDu) : []; };
-      // every month on file and the ledger's months, each walked once; a trip's part in the next bid period that month
-      // never lists goes to it, or back to the trip's month (fwSickTails)
+      const sick1 = (k, pre) => { const b = bpOf(k), inP = k === key ? inBp : (d) => b.from <= d && d <= b.to;
+        return k === key ? (!vsel && !awd0 ? fwSickBlocks(liveMon, vl, inP, b, skDu, pre) : []) : SM[k] ? fwSickBlocks(SM[k], (VS[k] || {}).versions || [], inP, b, skDu, pre) : []; };
+      // every month on file and the ledger's months, each walked once, oldest first; a trip's part in the next bid period
+      // goes to that month's SICK days over it, or back to the trip's month (fwSickChain)
       const mAdd = (k, n) => new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7) - 1 + n, 1)).toISOString().slice(0, 7);
       const skLast = [key, ...Object.keys(SM).filter((k) => /^\d{4}-\d{2}$/.test(k))].sort().pop();
       const msK = [];  // the ledger's months: every month with a debit or accrual after the advice
       if (lv) for (let k = mAdd(lv.as_of.slice(0, 7), -2), g = 0; k <= skLast && g < 24; k = mAdd(k, 1), g++) msK.push(k);
-      const skBy = {};
-      for (const k of new Set([mAdd(key, -1), key, mAdd(key, 1), ...msK, ...Object.keys(SM).filter((k) => /^\d{4}-\d{2}$/.test(k))])) skBy[k] = sick1(k);
-      fwSickTails(skBy, (k) => mAdd(k, 1));
+      const skBy = fwSickChain([mAdd(key, -1), key, mAdd(key, 1), ...msK, ...Object.keys(SM).filter((k) => /^\d{4}-\d{2}$/.test(k))], sick1, (k) => mAdd(k, -1));
       const sickOf = (k) => skBy[k] || [];
       const skB = sickOf(key), skFirst = {};
       for (const b of skB) skFirst[b.days[0]] = b;  // a block's first day in the bid period carries its trip's credit
@@ -2779,9 +2785,10 @@ class FlightWatcherScheduleCard extends HTMLElement {
         const skr = skb && skL ? skL.rows[`${key}|${skb.start}`] || null : null, skw = skb && skW ? skW.rows[`${key}|${skb.start}`] || null : null;
         const skU = !!(skr && skr.unk), skNone = skr && !skU && skr.none > 0.005, skVac = skr && !skU && skr.vac > 0.005, skSick = skr && !skU && skr.sick > 0.005;
         const skLbl = !skb ? "" : !skr || skU || !(skNone || skVac || skSick) ? "sick" : skNone ? "bank out" : skVac && skSick ? "sick+vac" : skVac ? "vacation" : "sick bank";
-        const skX = (x) => `${x.trip} ${mdy(x.start)} (${x.h != null ? hm(x.h) : x.part === "flown" ? "still on the schedule: the part not flown is not on file" : "credit not on file"}${["split", "other", "home", "tail"].includes(x.part) ? `, its part in this bid period of ${hm(x.full)}${x.est ? ", an estimate" : ""}, PWA 4.A` : ""}${x.ver ? `, version ${x.ver}` : ""})`;
+        const skX = (x) => `${x.trip} ${mdy(x.start)} (${x.h === 0 && ["other", "tail"].includes(x.part) ? `0:00 here: the bid period of its first day counts its ${hm(x.full)}${x.est ? " (no duty times on file)" : ""}, PWA 4.A`
+          : `${x.h != null ? hm(x.h) : x.part === "flown" ? "still on the schedule: the part not flown is not on file" : "credit not on file"}${["split", "other", "home", "tail"].includes(x.part) ? `, its part in this bid period of ${hm(x.full)}${x.est ? ", an estimate" : ""}, PWA 4.A` : ""}`}${x.ver ? `, version ${x.ver}` : ""})`;
         const skLs = skb && (skb.lost || []).length ? [`${skb.lost.map(mdy).join(", ")} (what ${skb.lost.length > 1 ? "they" : "it"} replaced is not on file)`] : [];
-        const skT = !skb ? "" : [`Sick ${mdy(skb.start)}${skb.end !== skb.start ? ` - ${mdy(skb.end)}` : ""}: ${skb.cont ? "the rest of a trip counted with the sick block before it (each trip once)" : `replaces ${[...skb.orig.map(skX), ...skLs].join(" and ") || "no trip on file under these days"}`}.`,
+        const skT = !skb ? "" : [`Sick ${mdy(skb.start)}${skb.end !== skb.start ? ` - ${mdy(skb.end)}` : ""}: ${skb.cont ? "the rest of a trip counted with the sick block before it (each trip once)" : `replaces ${[...skb.orig.map(skX), ...(skb.rest ? ["the rest of the trip counted with the sick block before it"] : []), ...skLs].join(" and ") || "no trip on file under these days"}`}.`,
           skb.cont ? "" : skb.h != null ? `Paid and credited the trip's ${hm(skb.h)} (PWA 12.B.6.a; the rest of the Flight Grouping, 12.C.4.b): ${usd(skb.h * RATE)} at ${rateTxt}. ${SKO}` : `${skLs.length ? "Not every day's trip is on file" : "The trip's credit is not on file"}, so the block's credit is not shown. ${SKO}`,
           skr && skU ? "Paid from: not shown (a sick trip's credit, here or in a month before, is not on file)." : "",
           skr && !skU && (skNone || skVac || skSick) ? `Paid from: ${[skSick ? `sick bank ${hm(skr.sick)} (${dh(skr.before)} to ${dh(skr.after)})` : "", skVac ? `vacation ${hm(skr.vac)} (${vacBy})` : "", skNone ? `${hm(skr.none)} past the bank with no vacation approval on file` : ""].filter(Boolean).join(", ")}, on the ${pdl(skr.debit)} advice (the month's true-up; PWA 12.B.1).` : "",
@@ -2900,9 +2907,9 @@ class FlightWatcherScheduleCard extends HTMLElement {
             return this._esc([`${di}: ${r.what}.`, `Gross ${c2(r.gross)}${r.erCash ? ` (with ${c2(r.erCash)} ER 415(c) excess)` : ""}`,
               `Federal ${c2(r.fed)}, Social Security ${c2(r.ss)}, Medicare ${c2(fwgR2(r.med + r.addl))}`,
               ...fwgNotes(r, PM),  // 1.8.5 (p): imputed travel, the federal calibration (only when used)
-              // 1.8.6: the sick hours this check pays and where they come from; this month's are in the estimate only when
-              // Other is counted (it is what prices them)
-              ...(skTip[di] || []).map((t) => !sum.oth && t.startsWith(`${MONTHS[m]} sick`) ? `${t}; not in this estimate (Other is not counted this bid period)` : t),
+              // 1.8.6: the sick hours this check pays and where they come from; this month's are in the estimate whenever
+              // FLICA's month credit is on file (mPay prices what the card does not, xh, from it)
+              ...(skTip[di] || []).map((t) => fCr == null && t.startsWith(`${MONTHS[m]} sick`) ? `${t}; not in this estimate (FLICA's month credit is not on file)` : t),
               `401(k) ${c2(r.def)}, benefits ${c2(r.pre)}, after-tax deductions ${c2(r.aft)}`,
               `Net ${c2(r.net)}; to main checking after ${c2(+PM.allot || 0)} allotments ${c2(r.toChk)}`,
               `Estimate from pay stubs through ${PM.last_stub}${taxN(+di.slice(0, 4))}.`].join("\n"));
@@ -2924,6 +2931,10 @@ class FlightWatcherScheduleCard extends HTMLElement {
           [`${MONTHS[nm].slice(0, 3)} total`, cell(g7 + g22, `${MONTHS[nm]} paychecks together`)]]);
       })();
       // 1.8.6: the bid period's sick at the original trips' credit and where it is paid from (display only: inside Other)
+      // what the totals do with the sick credit when Other does not count it (a row's SKO and the Sick total)
+      const skOff = sum.oth ? "" : sum.ppEst ? "Other is not counted this bid period: the PAYP estimate (FLICA's month credit less everything else) holds this sick credit."
+        : fCr != null ? "Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross; the true-up estimate prices it from FLICA's month credit."
+        : "Other is not counted this bid period and FLICA's month credit is not on file, so this sick credit is not in Credit, Pay-Gross or the true-up estimate.";
       const skTot = (() => {
         if (!skB.length) return "";
         const known = skB.filter((b) => b.h != null), hS = known.reduce((a, b) => a + b.h, 0), unk = skB.length - known.length;
@@ -2939,7 +2950,7 @@ class FlightWatcherScheduleCard extends HTMLElement {
         const nAvail = dd ? dd.after + nAcc.reduce((a, x) => a + x.h, 0) : 0;
         const hTxt = unk ? (known.some((b) => !b.cont) ? `${hm(hS)} + ?` : "?") : hm(hS);
         const tip = [`Sick this bid period: ${skB.length} block${skB.length > 1 ? "s" : ""}, ${unk ? `${hm(hS)} known at the original trips' credit, ${unk} with the trip's credit not on file` : `${hm(hS)} at the original trips' credit`} (PWA 12.B.6.a, 12.C.4.b).`,
-          ...skB.map((b) => `${mdy(b.start)}${b.end !== b.start ? ` - ${mdy(b.end)}` : ""}: ${b.cont ? "the rest of the trip before" : [...b.orig.map((x) => `${x.trip} ${x.h != null ? hm(x.h) : "?"}${["split", "other", "home", "tail"].includes(x.part) ? ` (its part here of ${hm(x.full)})` : ""}`), ...((b.lost || []).length ? [`${b.lost.map(mdy).join(", ")} ?`] : [])].join(" + ") || "no trip on file"}`),
+          ...skB.map((b) => `${mdy(b.start)}${b.end !== b.start ? ` - ${mdy(b.end)}` : ""}: ${b.cont ? "the rest of the trip before" : [...b.orig.map((x) => `${x.trip} ${x.h != null ? hm(x.h) : "?"}${["split", "other", "home", "tail"].includes(x.part) ? ` (its part here of ${hm(x.full)})` : ""}`), ...(b.rest ? ["the rest of the trip before"] : []), ...((b.lost || []).length ? [`${b.lost.map(mdy).join(", ")} ?`] : [])].join(" + ") || "no trip on file"}`),
           oth > 0 ? (Math.abs(oth - hS) < 1 / 60 && !unk ? `${srcFl}'s Other credit ${hm(oth)} matches: pay is the same whichever bank pays it.` : `${srcFl}'s Other credit ${hm(oth)}${codes.length ? ` also holds ${codes.join(", ")}` : ""} (sick ${unk ? `${hm(hS)} known` : hm(hS)}).`) : "",
           dd ? [`Sick bank on the ${pdl(lv.as_of)} advice ${dh(+lv.sick)}`, ...chain].join("; ") + "." : "",
           dd ? `${MONTHS[m]}'s ${hm(dd.sick + dd.vac + dd.none)} comes off on the ${pdl(dd.date)} advice: sick bank ${hm(dd.sick)} (${dh(dd.before)} to ${dh(dd.after)})${dd.vac > 0.005 ? `, vacation ${hm(dd.vac)}` : ""}${dd.none > 0.005 ? `, ${hm(dd.none)} past the bank with no vacation approval on file` : ""}.` : "",
@@ -2952,7 +2963,7 @@ class FlightWatcherScheduleCard extends HTMLElement {
               : `The bank is out: ${nk}'s sick (the ${pdl(nDeb)} advice) is paid from ${then}, until a month's accrual (PWA 12.A.1) refills it.`; })() : "",
           dd && (dd.vac > 0.005 || (dw && dw.vac > 0.005)) ? `Vacation used for sick lowers the unused vacation paid on Feb 22, ${y + 1} (PWA 6.D.1).` : "",
           !lv && admin ? "Sick bank not on file (pay model leave): the split between the sick bank and vacation is not shown." : "",
-          oth > 0 ? "Inside Other: never counted twice in Credit, Pay-Gross or the checks." : "Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross."].filter(Boolean).join("\n");
+          oth > 0 ? "Inside Other: never counted twice in Credit, Pay-Gross or the checks." : skOff].filter(Boolean).join("\n");
         const sub = dd ? `bank ${hm(dd.sick)}${dd.vac > 0.005 ? ` + vac ${hm(dd.vac)}` : ""}${dd.none > 0.005 ? ` + ${hm(dd.none)} out` : ""}` : "orig. credit";
         return `<span class="ppt" title="${this._esc(tip)}">${hTxt} <span class="k">${sub}</span></span>`;
       })();
@@ -3010,7 +3021,7 @@ class FlightWatcherScheduleCard extends HTMLElement {
       const head = `<tr class="hd"><th></th><th></th><th>Trip</th><th>Layover</th><th>Block</th><th>Credit</th><th>Soft</th><th title="Credit pay + crew override (PWA 4.O.1) + LODO and recall pay; hover or tap for the breakdown with PWA cites">Pay-Gross</th><th>Pay-Net</th><th title="Reserve grid net reserves">Res Grid</th><th class="fh" title="FAR 117.25(b): 30 consecutive hours free from all duty in the 168 h (7 days) before a report. &#10003; 36h MM/DD = a report at that day's first duty start (00:01 on a day off) is covered: the longest break off duty in the 168 h before it, in whole hours, and the day it ended. A later report that day may not be: hover a cell for the hours and 'covered until'. The teal edge on a day marks the break itself.">30h in 7d</th><th class="fh" title="FAR 117.23(b)(1): at most 100 flight hours in any 672 consecutive hours (28 days). Left = 100:00 minus the block flown or scheduled in the 672 h ending 24:00 that day; over = past the limit by that much.">100h in <br class="hb">672h</th><th class="fh" title="FAR 117.23(b)(1) (100 flight hours in any 672 consecutive hours): 100:00 minus the busiest 672 h window that holds any part of the day, back and forward: the windows starting at a duty's start or ending at its block-in, as a pickup's FAR check tries them, and those ending 24:00 HST.">Room to <br class="hb">100h</th><th title="Earliest report for another trip">Legal next</th><th>Open</th><th title="Tap the airplane: swap or pick-up ideas for that day, with the Pay-Gross difference">Ideas</th></tr>`;
       const bpTxt = `${mdy(bp.from)} to ${mdy(bp.to)}${bp.src === "package" ? " (the pairings package)" : bp.src === "schedule" ? " (the schedule pages: no pairings package on file)" : " (the calendar month: no pairings package or schedule page gives the bid period)"}`;
       const totT = `${MONTHS[m]} totals: flown in the bid period, ${bpTxt}: each segment credited to the bid period it originates in (PWA 4.A), a trip across the bid period's edge its part here, plus vacation days at ${hm(VAC_H)} (PWA 6.J) and pay protected (PAYP) credit (PWA Definitions 57). Pay at ${rateTxt}/credit h incl. the PWA 4.O.1 crew override, LODO (4.D.2.e) and recall (4.M.1.a) pay where due; net after the tax settings. Checked against FLICA's Block and Credit.${carryT.length ? ` Also counted: ${carryT.join("; ")}.` : ""}`;
-      const skO = sum.oth ? "FLICA's month credit holds it; the totals count it once (Other)." : "Other is not counted this bid period, so it is not in Credit or Pay-Gross.";
+      const skO = sum.oth ? "FLICA's month credit holds it; the totals count it once (Other)." : skOff;
       body = `<div class="wrap"><table class="cal">${head}${rows.split(SKO).join(this._esc(skO))}</table></div>${pdM && !narrow ? fwgPanelHtml(pdM) : ""}<div class="tot" title="${this._esc(totT)}">${tot}</div>${carryT.length ? `<div class="cin">Also counted (PWA 4.A): ${this._esc(carryT.join("; "))}.</div>` : ""}${bp.src === "calendar" ? `<div class="cin">Totals over the calendar month: no pairings package or schedule page on file gives this bid period.</div>` : ""}`;
       body += potCut;  // 1.8.2 (C3-R1)
     }

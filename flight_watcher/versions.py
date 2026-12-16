@@ -148,7 +148,9 @@ def sick_pins(vers):
     schedule card's fwSickBlocks needs to find the trip each SICK day replaced, so trimming the published list
     (MAX_PUBLISHED) never hides a trade between the award and the sick call. The same walk as the card: per day, the
     last version that put a pairing on it or cleared it with another code before the day turned SICK, and the version
-    where it turned SICK. A day left empty keeps its state, so the versions between need not be kept."""
+    where it turned SICK. A day left empty keeps its state, so the versions between need not be kept. The card counts
+    the schedule month itself as the newest version (it can show SICK before a version stores it), so a day not SICK
+    yet keeps the version that last set it too."""
     pins, mark, state = set(), {}, {}
     for i, v in enumerate(vers or []):
         cur = {}
@@ -169,6 +171,7 @@ def sick_pins(vers):
             else:
                 mark[d] = i
             state[d] = c
+    pins.update(mark[d] for d, c in state.items() if c != "S")
     return pins
 
 

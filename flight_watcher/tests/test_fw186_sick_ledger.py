@@ -109,32 +109,52 @@ def test_a_trip_across_the_bid_period_edge_counts_its_part_in_each_month():
 
 
 def test_a_trip_the_next_months_page_never_lists_gives_that_month_its_part():
-    # 1.8.6 review round 3: X3001 Jan 29 - Feb 1 (20:00, four 5:00 duties, one a day). February's page starts Jan 31,
+    # 1.8.6 review rounds 3-4: X3001 Jan 29 - Feb 1 (20:00, four 5:00 duties, one a day). February's page starts Jan 31,
     # where the trip is already under way: FLICA lists a pairing on its first day only, so February's versions never
-    # hold it. January takes its part (10:00); fwSickTails gives the other 10:00 to February's SICK block over Jan 31 -
-    # Feb 1 (merged with Y3002's 12:00 there, or alone), or back to January when February has no block over them
+    # hold it. January takes its part (10:00); fwSickChain puts the trip on February's SICK days through Feb 1 (its other
+    # 10:00), or gives it back to January when February has none
     du = [{"dep": 600 + 1440 * i, "blk": 300, "tcrd": "5:00"} for i in range(4)]
     jan = [{"ver": "1.001", "items": [{"trip": "X3001", "start": "2027-01-29", "end": "2027-01-31"}],
             "trips": {"X3001|2027-01-29": {"credit": "20:00", "blk": "20:00", "duties": du}}},
            {"ver": "1.002", "items": [{"trip": "SICK", "start": "2027-01-29", "end": "2027-01-31"}], "trips": {}}]
+    it = lambda t, a, b: {"trip": t, "start": a, "end": b}  # noqa: E731
 
-    def feb(adj, sick=True):
-        return [{"ver": "2.001", "items": [{"trip": "Y3002", "start": "2027-02-02", "end": "2027-02-04"}] if adj else [],
-                 "trips": {"Y3002|2027-02-02": {"credit": "12:00"}} if adj else {}},
-                {"ver": "2.002", "items": ([{"trip": "SICK", "start": "2027-01-31", "end": "2027-02-04" if adj else "2027-02-01"}]
-                                           if sick else []), "trips": {}}]
-    js = ("const J=%s, F=[%s, %s, %s], du={'X3001|2027-01-29': J[0].trips['X3001|2027-01-29'].duties};"
+    def fv(*vs):
+        return [{"ver": f"2.{n + 1:03d}", "items": [it(*x) for x in items], "trips": trips} for n, (items, trips) in enumerate(vs)]
+    cases = [
+        # Y3002 next to it: one block over both, merged
+        fv(([("Y3002", "2027-02-02", "2027-02-04")], {"Y3002|2027-02-02": {"credit": "12:00"}}), ([("SICK", "2027-01-31", "2027-02-04")], {})),
+        fv(([], {}), ([("SICK", "2027-01-31", "2027-02-01")], {})),                       # alone
+        fv(([], {}), ([], {})),                                                           # no SICK there: back to January
+        # Z3003 was on Jan 31 - Feb 2 before the trade that brought X3001: the trip replaces it (never both)
+        fv(([("Z3003", "2027-01-31", "2027-02-02")], {"Z3003|2027-01-31": {"credit": "12:00"}}), ([], {}),
+           ([("SICK", "2027-01-31", "2027-02-01")], {})),
+        # the sick call runs on into a reserve: those days are unknown, January keeps only its own part
+        fv(([("RES", "2027-02-02", "2027-02-04")], {}), ([("SICK", "2027-01-31", "2027-02-04")], {})),
+        fv(([("SICK", "2027-01-31", "2027-02-01")], {})),                                 # SICK from February's first version
+        fv(([], {}), ([("SICK", "2027-01-31", "2027-01-31"), ("SICK", "2027-02-01", "2027-02-01")], {})),  # two blocks
+    ]
+    js = ("const J=%s, C=%s, du0={'X3001|2027-01-29': J[0].trips['X3001|2027-01-29'].duties};"
           "const jb={from:'2027-01-01',to:'2027-01-30'}, fb={from:'2027-01-31',to:'2027-02-28'};"
-          "const nx=(k) => k === '2027-01' ? '2027-02' : '2027-03';"
-          "const run=(FV) => { const by={'2027-01': fwSickBlocks({items: J[1].items}, J, (d) => d <= jb.to, jb, du),"
-          " '2027-02': fwSickBlocks({items: FV[1].items}, FV, (d) => d >= fb.from, fb, du)}; fwSickTails(by, nx);"
-          " return [by['2027-01'].map((b) => b.h), by['2027-02'].map((b) => [b.h, b.orig.map((x) => [x.trip, x.h, x.part])])]; };"
-          "console.log(JSON.stringify([run(F[0]), run(F[1]), run(F[2])]))") % (
-        json.dumps(jan), json.dumps(feb(True)), json.dumps(feb(False)), json.dumps(feb(False, sick=False)))
+          "const run=(FV, JV, du) => { const by=fwSickChain(['2027-02', '2027-01'], (k, pre) => k === '2027-01'"
+          " ? fwSickBlocks({items: JV[1].items}, JV, (d) => d <= jb.to, jb, du, pre)"
+          " : fwSickBlocks({items: FV[FV.length - 1].items}, FV, (d) => d >= fb.from, fb, du, pre), (k) => k === '2027-02' ? '2027-01' : '2026-12');"
+          " const L=fwSickLedger({as_of:'2027-01-07', sick:50}, ['2027-01', '2027-02'].map((k) => ({key: k, sick: true, blocks: by[k].map((b, i) => ({id: k + i, h: b.h}))})));"
+          " return [by['2027-01'].map((b) => b.h), by['2027-02'].map((b) => [b.h, b.orig.map((x) => [x.trip, x.h, x.part]), b.cont, b.lost]),"
+          " L.debits['2027-01'].unk ? null : L.debits['2027-01'].sick]; };"
+          "const J2=JSON.parse(JSON.stringify(J)); delete J2[0].trips['X3001|2027-01-29'].duties;"
+          "console.log(JSON.stringify([...C.map((F) => run(F, J, du0)), run(C[1], J2, {})]))") % (json.dumps(jan), json.dumps(cases))
     r = _js(js)
-    assert r[0] == [[10.0], [[22.0, [["Y3002", 12.0, ""], ["X3001", 10.0, "tail"]]]]]
-    assert r[1] == [[10.0], [[10.0, [["X3001", 10.0, "tail"]]]]]
-    assert r[2] == [[20.0], []]
+    t = ["X3001", 10.0, "tail"]
+    assert r[0] == [[10.0], [[22.0, [t, ["Y3002", 12.0, ""]], False, []]], 10.0]
+    assert r[1] == [[10.0], [[10.0, [t], False, []]], 10.0]
+    assert r[2] == [[20.0], [], 20.0]
+    assert r[3] == [[10.0], [[10.0, [t], False, []]], 10.0]
+    assert r[4] == [[10.0], [[None, [t], False, ["2027-02-02", "2027-02-03", "2027-02-04"]]], 10.0]
+    assert r[5] == [[10.0], [[10.0, [t], False, []]], 10.0]
+    assert r[6] == [[10.0], [[10.0, [t], False, []], [0, [], True, []]], 10.0]
+    # no duty times on file: January takes it all (an estimate), February's SICK day over it is known at 0:00
+    assert r[7] == [[20.0], [[0, [["X3001", 0, "tail"]], False, []]], 20.0]
 
 
 def test_the_schedule_month_is_the_newest_version_and_a_code_before_sick_clears_the_trip():
@@ -171,6 +191,12 @@ def test_a_sick_day_whose_trip_was_never_on_file_makes_its_block_unknown():
     r = _js("const A=%s, B=%s, C=%s; const f=(V) => fwSickBlocks({items: V[V.length - 1].items}, V, () => true)[0].h;"
             " console.log(JSON.stringify([f(A), f(B), f(C)]))" % (json.dumps(v), json.dumps(w), json.dumps(c)))
     assert r == [None, 12.0, None]
+    # the rest of a trip counted before plus a day that turned SICK from a code: unknown, never the rest alone (cont)
+    x = [_v("4.001", [("X5005", "2027-04-05", "2027-04-08"), ("RES", "2027-04-09", "2027-04-09")], {"X5005|2027-04-05": "20:00"}),
+         _v("4.002", [("SICK", "2027-04-05", "2027-04-06"), ("SICK", "2027-04-07", "2027-04-09")], {})]
+    r = _js("const V=%s; console.log(JSON.stringify(fwSickBlocks({items: V[1].items}, V, () => true).map((b) => [b.h, b.cont, b.rest, b.lost])))"
+            % json.dumps(x))
+    assert r == [[20.0, False, False, []], [None, False, True, ["2027-04-09"]]]
 
 
 def test_an_unknown_credit_makes_that_debit_and_every_later_one_unknown():
@@ -208,7 +234,7 @@ def test_published_keeps_the_versions_each_sick_day_needs(tmp_path):
     got = [v["ver"] for v in pub]
     # the award, the version before the days turned SICK (.009) and the one they did (.010), and the latest 24
     assert got[:3] == ["3.001", "3.009", "3.010"] and got[3:] == [f"3.{i:03d}" for i in range(17, 41)]
-    assert VER.sick_pins(vs) == {8, 9}
+    assert VER.sick_pins(vs) == {8, 9, 39}  # and X3003's days' last version (the latest)
     # the card's walk on the published list finds the trip actually replaced, as on every version
     js = ("const P=%s, F=%s, M={items: F[F.length - 1].items}; const one=(V) => fwSickBlocks(M, V, () => true)[0];"
           "console.log(JSON.stringify([one(P).h, one(P).orig[0].trip, one(F).h, one([P[0]].concat(P.slice(3))).orig[0].trip]))")
@@ -393,16 +419,27 @@ def test_the_card_never_shows_a_bank_split_it_cannot_know():
     mo = lost["sensor.flight_watcher_schedule"]["attributes"]["months"]["2026-11"]
     mo["items"][0]["end"] = "2026-11-05"; mo["days"][4] = ["2026-11-05", "SICK", ""]
     vv[1]["items"] = mo["items"]
-    got = _render([("unk", SICK_JS, unk), ("nofc", SICK_JS, nofc), ("acc", SICK_JS, acc), ("lost", SICK_JS, lost)])
+    payp = _sick_states(leave=LV)
+    pm = payp["sensor.flight_watcher_schedule"]["attributes"]["months"]["2026-11"]
+    pm["items"].append({"trip": "PAYP", "start": "2026-11-20", "end": "2026-11-20", "lay": ""})
+    pm["days"][19] = ["2026-11-20", "PAYP", ""]; pm["totals"] = {"credit": "90:00"}
+    got = _render([("unk", SICK_JS, unk), ("nofc", SICK_JS, nofc), ("acc", SICK_JS, acc), ("lost", SICK_JS, lost), ("payp", SICK_JS, payp)])
     lt = got["lost"]["tags"][0]["tip"]
     assert "replaces H9101 Nov 3 (12:00, version 11.001) and Nov 5 (what it replaced is not on file)." in lt
     assert "Not every day's trip is on file, so the block's credit is not shown." in lt and "?" in got["lost"]["thrs"]["Sick"]["txt"]
     nf = got["nofc"]
-    assert "Other is not counted this bid period, so it is not in Credit or Pay-Gross." in nf["tags"][0]["tip"]
+    assert ("Other is not counted this bid period and FLICA's month credit is not on file, so this sick credit is not in"
+            " Credit, Pay-Gross or the true-up estimate.") in nf["tags"][0]["tip"]
     assert "Inside Other" not in nf["thrs"]["Sick"]["tip"] and "totals count it once" not in nf["tags"][0]["tip"]
     assert "\u0001" not in nf["text"] and "SKO" not in got["unk"]["tags"][0]["tip"]
     assert "FLICA's month credit holds it; the totals count it once (Other)." in _sick_ok_tip(got)
-    assert "not in this estimate (Other is not counted this bid period)" in nf["chk"]["Dec 22"]
+    assert "not in this estimate (FLICA's month credit is not on file)" in nf["chk"]["Dec 22"]
+    # Other not counted (a PAYP whose credit is unknown) but FLICA's month credit on file: the true-up prices the sick
+    # credit from it (FLICA credit the card does not price), so the check never says it is left out
+    pp = got["payp"]
+    assert "not in this estimate" not in pp["chk"]["Dec 22"] and "FLICA credit the card does not price" in pp["chk"]["Dec 22"]
+    assert "November sick 12:00 at the original trips' credit is paid on this true-up" in pp["chk"]["Dec 22"]
+    assert "the true-up estimate prices it from FLICA's month credit." in pp["tags"][0]["tip"]
     assert "not in this estimate" not in got["acc"]["chk"]["Dec 22"]
     a = got["acc"]["thrs"]["Sick"]["tip"]
     assert ("Next: December's sick (the Jan 22, 2027 advice) has 21:09 in the bank (with November's 5.65 h accrual),"
@@ -447,3 +484,29 @@ def test_sick_pins_keep_a_clearing_code_and_each_turn_to_sick():
           {"items": [it("SICK", "2027-05-03", "2027-05-03")]},            # 7: SICK again
           {"items": [it("SICK", "2027-05-09", "2027-05-09")]}]            # 8: SICK on a day nothing was on
     assert VER.sick_pins(vs) == {2, 4, 6, 7}
+
+
+def test_sick_pins_keep_what_a_day_not_sick_yet_needs(tmp_path):
+    # 1.8.6 review round 4: the live month can show SICK before a version stores it (the card walks it as the newest
+    # version). X1001 May 3-4, then RES, then those days empty for 38 versions while another trip's credit changes: the
+    # RES version stays published, so the card finds the day unknown as on every version
+    import versions as VER
+    from store import Store
+    it = lambda t, a, b: {"trip": t, "start": a, "end": b}  # noqa: E731
+    vs = [{"ver": "5.001", "items": [it("X1001", "2027-05-03", "2027-05-04"), it("X9009", "2027-05-20", "2027-05-21")],
+           "trips": {"X1001|2027-05-03": {"credit": "14:00"}, "X9009|2027-05-20": {"credit": "10:00"}}},
+          {"ver": "5.002", "items": [it("RES", "2027-05-03", "2027-05-04"), it("X9009", "2027-05-20", "2027-05-21")],
+           "trips": {"X9009|2027-05-20": {"credit": "10:01"}}}]
+    vs += [{"ver": f"5.{i:03d}", "items": [it("X9009", "2027-05-20", "2027-05-21")],
+            "trips": {"X9009|2027-05-20": {"credit": f"10:{i % 60:02d}"}}} for i in range(3, 41)]
+    for n, v in enumerate(vs):
+        v.update(n=n + 1, fp=str(n))
+    assert VER.sick_pins(vs) == {1, 39}
+    db = Store(str(tmp_path / "v.db"))
+    db.put("sched_versions:2027-05", vs)
+    pub = VER.published(db, {"2027-05": {}})["2027-05"]["versions"]
+    assert [v["ver"] for v in pub][:3] == ["5.001", "5.002", "5.017"]
+    live = {"items": [it("SICK", "2027-05-03", "2027-05-04"), it("X9009", "2027-05-20", "2027-05-21"), it("X7007", "2027-05-25", "2027-05-26")]}
+    r = _js("const P=%s, F=%s, L=%s; const one=(V) => { const b=fwSickBlocks(L, V, () => true)[0]; return [b.h, b.lost]; };"
+            " console.log(JSON.stringify([one(P), one(F)]))" % (json.dumps(pub), json.dumps(vs), json.dumps(live)))
+    assert r[0] == r[1] == [None, ["2027-05-03", "2027-05-04"]]
