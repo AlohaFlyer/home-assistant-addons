@@ -22,6 +22,10 @@ no Watcher, FLICA, portal contract or option change.
   approval on file, else shown as not covered. The tooltip also gives the worst case (no accrual posting in time),
   what is left in the bank, and that vacation used for sick lowers the unused vacation paid on Feb 22 (PWA 6.D.1).
 - The true-up check's tooltip says how much sick it pays and from which bank.
+- A day paid without flying keeps its pay in the row (Ryan, Dec 15: "leave the paygross and paynet in those columns
+  even when they were converted to sick pay or vacation pay"): a sick block's first day shows its trip's credit pay in
+  Pay-Gross and Pay-Net, and each VAC day its 4:00 (PWA 6.J.1.c), on every card. The rows now add up to the month's
+  Pay-Gross; the totals themselves are unchanged.
 - Display only: FLICA's month credit already holds the sick credit, and Other prices it into Credit, Pay-Gross and the
   checks; nothing is added twice. A pilot's card (no pay model) shows the trips and their credit, not the bank.
 

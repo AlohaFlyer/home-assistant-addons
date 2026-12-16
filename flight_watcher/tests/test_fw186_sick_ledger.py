@@ -141,7 +141,10 @@ SICK_JS = """async (h) => { const c = document.createElement('flight-watcher-sch
     if (k) out.thrs[k.textContent] = {txt: x.textContent, tip: v ? v.title : ''}; });
   r.querySelectorAll('tr[data-d] .tag.sk').forEach((t) => { const tr = t.closest('tr');
     out.tags.push({d: tr.dataset.d, tag: t.textContent, cls: t.className, tip: t.title,
-                   pay: (tr.querySelector('.tot1') || {}).textContent}); });
+                   pay: (tr.querySelector('.tot1') || {}).textContent, net: tr.querySelector('.tot1').nextElementSibling.textContent}); });
+  const vr = r.querySelector('tr[data-d="2026-11-10"]');
+  out.vac = vr ? {pay: vr.querySelector('.tot1').textContent, net: vr.querySelector('.tot1').nextElementSibling.textContent,
+                  tip: (vr.querySelector('.tot1 .pay') || {}).title} : null;
   const tp = [...r.querySelectorAll('.tpay .ti')].find((x) => x.textContent.includes('Pay-Gross'));
   out.gross = tp ? tp.textContent : '';
   out.text = r.textContent; c.remove(); return out; }"""
@@ -150,13 +153,14 @@ SICK_JS = """async (h) => { const c = document.createElement('flight-watcher-sch
 def _sick_states(role="admin", leave=None):
     s = _read()
     days = [[f"2026-11-{d:02d}", "", ""] for d in range(1, 31)]
-    days[2], days[3] = ["2026-11-03", "SICK", ""], ["2026-11-04", "SICK", ""]
-    items = [{"trip": "SICK", "start": "2026-11-03", "end": "2026-11-04", "lay": ""}]
+    days[2], days[3], days[9] = ["2026-11-03", "SICK", ""], ["2026-11-04", "SICK", ""], ["2026-11-10", "VAC", ""]
+    items = [{"trip": "SICK", "start": "2026-11-03", "end": "2026-11-04", "lay": ""},
+             {"trip": "VAC", "start": "2026-11-10", "end": "2026-11-10", "lay": ""}]
     s["sensor.flight_watcher_schedule"]["attributes"]["months"]["2026-11"] = {
-        "items": items, "days": days, "totals": {"credit": "12:00"}, "updated": "Nov 9, 2026"}
+        "items": items, "days": days, "totals": {"credit": "16:00"}, "updated": "Nov 9, 2026"}
     old = {"ver": "11.001", "award": True, "items": [{"trip": "H9101", "start": "2026-11-03", "end": "2026-11-04"}],
            "days": [], "totals": {"credit": "12:00"}, "trips": {"H9101|2026-11-03": {"credit": "12:00"}}}
-    new = {"ver": "11.002", "items": items, "days": days, "totals": {"credit": "12:00"}, "trips": {}}
+    new = {"ver": "11.002", "items": items, "days": days, "totals": {"credit": "16:00"}, "trips": {}}
     s["sensor.flight_watcher_schedule_versions"]["attributes"]["months"] = {"2026-11": {"count": 2, "versions": [old, new]}}
     s["sensor.flight_watcher_state"]["attributes"]["role"] = role
     if role == "admin":
@@ -195,6 +199,14 @@ def test_the_card_shows_each_sick_blocks_trip_and_where_its_pay_comes_from():
     n = got["none"]
     assert g["gross"] and g["gross"] == n["gross"] and g["thrs"]["Other"]["txt"] == n["thrs"]["Other"]["txt"]
     assert g["tags"][0]["pay"] == n["tags"][0]["pay"] and g["tags"][0]["pay"].startswith("$")
+    # Ryan, Dec 15: a day paid without flying keeps its Pay-Gross and Pay-Net in the row (a sick block's first day the
+    # trip's credit pay, a VAC day its 4:00), on every card; the totals are unchanged (they already held them)
+    money = lambda v: float(v.replace("$", "").replace(",", ""))  # noqa: E731
+    for c in got.values():
+        assert c["tags"][0]["net"].startswith("$") and 0 < money(c["tags"][0]["net"]) < money(c["tags"][0]["pay"])
+        assert c["vac"]["pay"].startswith("$") and 0 < money(c["vac"]["net"]) < money(c["vac"]["pay"])
+        assert abs(money(c["vac"]["pay"]) * 3 - money(c["tags"][0]["pay"])) <= 2  # 4:00 vs the trip's 12:00
+        assert "Vacation 4:00 x" in c["vac"]["tip"] and "PWA 6.J.1.c" in c["vac"]["tip"]
     assert n["tags"][0]["tag"] == "sick" and "orig. credit" in n["thrs"]["Sick"]["txt"]
     assert "Sick bank not on file (pay model leave)" in n["thrs"]["Sick"]["tip"] and "sick" not in n["chk"]["Dec 22"].lower()
     # no vacation approval: the rest is shown as not covered
