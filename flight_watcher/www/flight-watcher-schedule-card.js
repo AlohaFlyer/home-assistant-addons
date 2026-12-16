@@ -411,6 +411,23 @@ const fwSickLedger = (leave, months, pend = true) => {
   }
   return { rows, debits, log, left: unk ? null : bank };
 };
+// 1.8.7 (Ryan, Dec 16, 2026: "When you mark something down as paid with sick bank, can you also do the math and show
+// how much is remaining after that trip and mark it on that line in an easy to understand way"): the sick bank left
+// once a block's credit comes off, for its line. r: the block's fwSickLedger row (accruals expected before its true-up
+// counted, the blocks debited in date order), w: the same row with no accrual still to post (the worst case). Once the
+// bank runs dry it says what vacation pays (approved) or what is short (no approval on file). Display only. null: no
+// figure to show (no row, the bank split unknown, or a block that takes nothing off, the rest of a trip counted before).
+// -> {txt ("52:30 left", "bank empty, 3:15 from vacation", "bank empty, 3:15 short"), cls ("", " vac2", " out"), tip}
+const fwSickLeft = (r, w, hm, dh, pdl, vacBy) => {
+  if (!r || r.unk || !(r.sick > 0.005 || r.vac > 0.005 || r.none > 0.005)) return null;
+  const none = r.none > 0.005, vac = r.vac > 0.005, dry = r.after <= 0.005;
+  const rest = none ? `${hm(r.none)} short` : vac ? `${hm(r.vac)} from vacation` : "";
+  const txt = dry ? `bank empty${rest ? `, ${rest}` : ""}` : `${hm(r.after)} left`;
+  const tip = [`Sick bank after this trip: ${dh(r.before)} before, ${dh(r.after)} left (${hm(r.after)}), on the ${pdl(r.debit)} advice (the month's true-up; PWA 12.B.1).`,
+    none ? `${hm(r.none)} of this trip's credit is past the bank with no vacation approval on file.` : vac ? `${hm(r.vac)} of this trip's credit is paid from vacation (${vacBy}).` : "",
+    w && !w.unk && Math.abs(w.after - r.after) > 0.005 ? `This counts the sick bank accrual expected before then (PWA 12.A.1); if none posts: ${dh(w.after)} left${w.none > 0.005 ? `, ${hm(w.none)} short` : w.vac > 0.005 ? `, ${hm(w.vac)} from vacation` : ""}.` : ""].filter(Boolean).join("\n");
+  return { txt, cls: none ? " out" : dry ? " vac2" : "", tip };
+};
 // FW-0072 (Ryan, Nov 19): a pilot's pay stub (PDF) read in his browser to set his tax rates. Nothing leaves the device
 // and nothing of the stub is kept: the file's bytes and text live in this function's locals only, and the caller keeps
 // just the three percentages it returns. Reads the PeopleSoft pay advice Hawaiian Airlines issues (text in Type1 or
@@ -2802,7 +2819,10 @@ class FlightWatcherScheduleCard extends HTMLElement {
           skr && !skU && (skNone || skVac || skSick) ? `Paid from: ${[skSick ? `sick bank ${hm(skr.sick)} (${dh(skr.before)} to ${dh(skr.after)})` : "", skVac ? `vacation ${hm(skr.vac)} (${vacBy})` : "", skNone ? `${hm(skr.none)} past the bank with no vacation approval on file` : ""].filter(Boolean).join(", ")}, on the ${pdl(skr.debit)} advice (the month's true-up; PWA 12.B.1).` : "",
           skr && !skU && skw && !skw.unk && Math.abs(skw.vac + skw.none - skr.vac - skr.none) > 0.005 ? `If no accrual posts before then: sick bank ${hm(skw.sick)}, ${skw.vac > 0.005 ? `vacation ${hm(skw.vac)}` : `${hm(skw.none)} not covered`}.` : "",
           !skr && !lv && admin ? "Sick bank not on file (pay model leave): the split between the sick bank and vacation is not shown." : ""].filter(Boolean).join("\n");
-        const skTag = skb ? ` <span class="tag sk${skNone ? " out" : skVac ? " vac2" : ""}" title="${this._esc(skT)}">${skLbl}</span>` : "";
+        // 1.8.7 (Ryan, Dec 16, 2026): the sick bank left after this block, beside its tag (fwSickLeft), admin only
+        const skLo = skr && !skU ? fwSickLeft(skr, skw, hm, dh, pdl, vacBy) : null;
+        const skLeft = skLo ? ` <span class="skl${skLo.cls}" title="${this._esc(skLo.tip)}">&middot; ${skLo.txt}</span>` : "";
+        const skTag = skb ? ` <span class="tag sk${skNone ? " out" : skVac ? " vac2" : ""}" title="${this._esc(skT)}">${skLbl}</span>${skLeft}` : "";
         // 1.8.6 (Ryan, Dec 15, 2026: "leave the paygross and paynet in those columns even when they were converted to
         // sick pay or vacation pay"): a day paid without flying keeps its pay in the Pay-Gross and Pay-Net columns, as
         // the trip would have: a sick block's first day its trip's credit pay, a VAC day its 4:00. Display only: the
@@ -3112,7 +3132,7 @@ class FlightWatcherScheduleCard extends HTMLElement {
       .set span{margin:0 8px;white-space:nowrap}.set select{font-size:11px;margin-left:3px}.set .r{margin-top:3px}
       @media (max-width:700px){.set select,.set input[type=file]{font-size:16px}}
       .lg{font-size:11px}.lgl{color:var(--fw-info,#1565c0);font-weight:600;cursor:help}
-      .sk{font-size:11px;color:var(--fw-info,#1565c0);font-weight:600}.sk.vac2{color:var(--fw-warn,#ef6c00)}.sk.out{color:var(--fw-err,#c62828)}.skc{cursor:help;color:var(--secondary-text-color)}
+      .sk{font-size:11px;color:var(--fw-info,#1565c0);font-weight:600}.sk.vac2{color:var(--fw-warn,#ef6c00)}.sk.out{color:var(--fw-err,#c62828)}.skc{cursor:help;color:var(--secondary-text-color)}.skl{font-size:11px;font-weight:600;white-space:nowrap;color:var(--primary-text-color)}.skl.vac2{color:var(--fw-warn,#ef6c00)}.skl.out{color:var(--fw-err,#c62828)}
       .trip.tr{background:rgba(255,160,0,.28);border-radius:4px;padding:0 3px;color:var(--primary-text-color)}
       .trb{display:inline-block;font-size:19px;line-height:1;padding:0 6px;margin:-4px 0 -4px 2px;color:var(--secondary-text-color,#727272);cursor:pointer;vertical-align:middle;border-radius:5px}
       .trb.on{color:var(--fw-warn,#8a5300);background:rgba(255,160,0,.28)}
