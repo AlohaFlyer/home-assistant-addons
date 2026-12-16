@@ -1,7 +1,9 @@
-# HANDOFF: Flight Watcher (refreshed 2026-12-15: 1.8.5 live; 1.8.6 in its PR; the Nov 18 state below)
+# HANDOFF: Flight Watcher (refreshed 2026-12-16: 1.8.6 live; the Nov 18 state below)
 
-**Dec 15: 1.8.5 is live on Pako HI (merged and installed Dec 14 on Ryan's yeses, PR #150). 1.8.6 waits in its PR for
-Ryan's merge yes, then his update yes.** 1.8.6 (CHANGELOG 1.8.6, Ryan's pay audit request, Dec 15): each SICK block on
+**Dec 16: 1.8.6 is live on Pako HI (PR #151, squash 521ed66; merged and installed Dec 16 on Ryan's yeses). Live
+check: version sensor 1.8.6, clean start log, card files equal git, the card rendered on live Pako data with no error.
+Open, nothing to build: H3668 (Dec 25) and H3664 (Dec 29) may turn SICK (the card follows FLICA on its own); vacation
+used for sick lowers the Feb 22 unused vacation payout (PWA 6.D.1); per diem is not modeled.** 1.8.6 (CHANGELOG 1.8.6, Ryan's pay audit request, Dec 15): each SICK block on
 the schedule card shows the trip it replaced and its credit (from the stored versions), and where its pay comes from:
 the sick bank, then vacation once the Chief Pilot approved it (pay model attribute `leave`: as_of, sick, acc_sick,
 vac_ok, plus banked_vac and vac for reference); a Sick item in the totals; the true-up check's tooltip; 2027 checks use
@@ -10,7 +12,7 @@ The pay model task must keep `leave` current from each advice (Sick, Banked Vaca
 2027 federal tables when it moves `tax_year` to 2027 (with tax_year 2027 the model's own tables apply again). An
 adversarial review's fixes are in (CHANGELOG 1.8.6 "Review fixes"): unknown credit is never debited as 0, the versions
 file also keeps the versions each SICK day needs (versions.sick_pins), and a trip across the bid period edge counts
-its part in each month. Seven review rounds in all (Dec 15 to 16): the months are walked oldest first (fwSickChain) so
+its part in each month. Eight review rounds in all (Dec 15 to 16; the eighth found nothing): the months are walked oldest first (fwSickChain) so
 a trip the next page never lists still gives that month its part; the row, Sick total and check say how much of the
 known sick credit the estimate leaves out (75:00 MMG floor, the month's own rate). The live December render stayed the
 same through every round (figures kept out of git).
