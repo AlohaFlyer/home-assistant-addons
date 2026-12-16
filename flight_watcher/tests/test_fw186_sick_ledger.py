@@ -467,9 +467,12 @@ def test_the_card_never_shows_a_bank_split_it_cannot_know():
             m["items"].append({"trip": "PAYP", "start": "2026-11-01", "end": "2026-11-01", "lay": ""}); m["days"][0] = ["2026-11-01", "PAYP", ""]
         m["totals"] = {"credit": credit}
         return st
+    paid = vac_month(_sick_states(leave=LV), "84:00")
+    paid["sensor.flight_watcher_pay_model"]["attributes"].update(last_stub="2026-12-22", paid={"2026-12-07": 5000.0, "2026-12-22": 6000.0})
     got = _render([("unk", SICK_JS, unk), ("nofc", SICK_JS, nofc), ("acc", SICK_JS, acc), ("lost", SICK_JS, lost), ("payp", SICK_JS, payp),
                    ("noroom", SICK_JS, vac_month(_sick_states(leave=LV), "84:00")),
                    ("part", SICK_JS, vac_month(_sick_states(leave=LV), "90:00", payp=True)),
+                   ("paid", SICK_JS, paid),
                    ("pilotp", SICK_JS, with_payp(_sick_states(role="pilot"), "90:00"))])
     lt = got["lost"]["tags"][0]["tip"]
     assert "replaces H9101 Nov 3 (12:00, version 11.001) and Nov 5 (what it replaced is not on file)." in lt
@@ -500,6 +503,10 @@ def test_the_card_never_shows_a_bank_split_it_cannot_know():
     pt = got["part"]
     assert "; this estimate leaves out 6:00 of it" in pt["chk"]["Dec 22"]
     assert "the true-up estimate leaves out 6:00 of the known sick credit" in pt["tags"][0]["tip"]
+    # round 7: a true-up already on a pay stub has no estimate to be short; the shortfall is priced at mPay's own rate
+    pd = got["paid"]
+    assert "its true-up (Dec 22, 2026) is on a pay stub already." in pd["tags"][0]["tip"] and "leaves out" not in pd["text"]
+    assert "skR = noYear ? NaN : rateFor(lyr, `${key}-15`)" in SRC and "R = rateFor(lyr, `${k}-15`)" in SRC
     pl = got["pilotp"]
     assert "this sick credit is not in Credit, Pay-Gross or the true-up estimate." in pl["tags"][0]["tip"] and "prices it" not in pl["text"]
     assert "not in this estimate" not in got["acc"]["chk"]["Dec 22"]

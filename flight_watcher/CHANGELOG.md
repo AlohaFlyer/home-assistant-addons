@@ -64,8 +64,9 @@ the versions file the Watcher writes for it (versions.py); no FLICA, portal cont
   counted with no sick. "Next" names the next bid month's true-up and counts the accruals that post before it. When
   Other is not counted (no FLICA month credit, a PAYP of unknown credit), neither the row nor the Sick total says the
   sick credit is inside it; they say whether the true-up estimate is short of the known sick credit, and by how much
-  (only the admin's per-check model adds FLICA's month credit the card does not price, under the 75:00 MMG floor; a
-  pilot's card adds nothing; a PAYP estimate holds it).
+  (only the admin's per-check model adds FLICA's month credit the card does not price, under the 75:00 MMG floor, both
+  at the month's own rate as the check prices them; a pilot's card adds nothing; a PAYP estimate holds it; a true-up
+  already on a pay stub has no estimate to be short).
 - The check tooltip's tax year note follows fwgCheck's own rule (no tax_year on the pay model: its own tables serve
   every year).
 

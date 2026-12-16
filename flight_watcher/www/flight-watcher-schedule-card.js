@@ -2843,11 +2843,13 @@ class FlightWatcherScheduleCard extends HTMLElement {
       // 1.8.6: what the true-up estimate does with the bid period's sick credit. Other counts it into Pay-Gross, and so
       // does a PAYP estimate (FLICA's month credit less the rest); without either only the admin's per-check model (skPC)
       // adds FLICA's month credit the card does not price (mPay's xh), as far as it goes, and never pays under the 75:00
-      // MMG; the flat path adds nothing. skMh: the known sick credit it leaves out (what counting all of it would add)
+      // MMG; the flat path adds nothing. skMh: the known sick credit it leaves out (what counting all of it would add, at
+      // mPay's rate for the month, skR). skPaid: the month's true-up is on a pay stub already (no estimate)
       const skH = skB.reduce((a, b) => a + (b.h || 0), 0);
       const skPC = !noYear && sum.gross > 0 && !!(PMa && Array.isArray((PMa.tables || {}).single) && PMa.ytd && FWG_ISO.test(PMa.last_stub || ""));
-      const skPx = skPC ? Math.max(0, (fCr || 0) - crAll - sum.cut) : 0, skMg = 75 * RATE;
-      const skMh = skPC && !sum.oth && !sum.ppEst && skH > skPx ? Math.max(0, Math.max(sum.gross + skH * RATE, skMg) - Math.max(sum.gross + skPx * RATE, skMg)) / RATE : 0;
+      const skPaid = skPC && fwsPay(y, m + 1, 22) <= PMa.last_stub, skR = noYear ? NaN : rateFor(lyr, `${key}-15`);
+      const skPx = skPC ? Math.max(0, (fCr || 0) - crAll - sum.cut) : 0, skMg = 75 * skR;
+      const skMh = skPC && !skPaid && !sum.oth && !sum.ppEst && skH > skPx ? Math.max(0, Math.max(sum.gross + skH * skR, skMg) - Math.max(sum.gross + skPx * skR, skMg)) / skR : 0;
       // 1.6.2 review: in the award-only view the figures checked against come from the award file, not FLICA
       const srcW = awd0 ? "award" : "FLICA", srcT = awd0 ? "the award file shows" : "FLICA shows";
       const chk = (mine, flica) => flica == null ? "" : Math.abs(mine - flica) < 1 / 60 ? ` <span class="okc" title="matches ${awd0 ? "the award file" : "FLICA"}">&#10003;</span>` : ` <span class="bad" title="${srcT} ${hm(flica)}">${srcW} ${hm(flica)}</span>`;
@@ -2950,6 +2952,7 @@ class FlightWatcherScheduleCard extends HTMLElement {
       // what the totals do with the sick credit when Other does not count it (a row's SKO and the Sick total)
       const skOff = sum.oth ? "" : sum.ppEst ? "Other is not counted this bid period: the PAYP estimate (FLICA's month credit less everything else) holds this sick credit."
         : !skPC ? "Other is not counted this bid period, so this sick credit is not in Credit, Pay-Gross or the true-up estimate."
+        : skPaid ? `Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross; its true-up (${pdl(fwsPay(y, m + 1, 22))}) is on a pay stub already.`
         : `Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross${skMh > 1 / 60 ? `; the true-up estimate leaves out ${hm(skMh)} of the known sick credit (${fCr == null ? "FLICA's month credit is not on file" : "FLICA's month credit the card does not price is short of it"}).`
           : skH > 0.005 ? "; the true-up estimate is not short of the known sick credit (FLICA's month credit the card does not price holds it, or the 75:00 MMG pays more)." : "."}`;
       const skTot = (() => {
