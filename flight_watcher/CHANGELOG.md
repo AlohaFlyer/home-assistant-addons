@@ -21,7 +21,8 @@ the versions file the Watcher writes for it (versions.py); no FLICA, portal cont
   on the first advance after that, both only when after as_of. The bank pays first; the rest is vacation with an
   approval on file, else shown as not covered. The tooltip also gives the worst case (no accrual posting in time),
   what is left in the bank, and that vacation used for sick lowers the unused vacation paid on Feb 22 (PWA 6.D.1).
-- The true-up check's tooltip says how much sick it pays and from which bank.
+- The true-up check's tooltip says how much sick it pays and from which bank (and, when Other is not counted, that
+  the estimate leaves it out).
 - A day paid without flying keeps its pay in the row (Ryan, Dec 15: "leave the paygross and paynet in those columns
   even when they were converted to sick pay or vacation pay"): a sick block's first day shows its trip's credit pay in
   Pay-Gross and Pay-Net, and each VAC day its 4:00 (PWA 6.J.1.c), on every card. The rows now add up to the month's
@@ -42,11 +43,15 @@ the versions file the Watcher writes for it (versions.py); no FLICA, portal cont
   Each month now takes its part (fwSplit, each duty in the bid period of its HST departure, PWA 4.A; by block share
   without the duties' credit, an estimate; with no duties on file the bid period of its first day takes it all). The
   bid period of the trip's first day decides (a page's item can end at its last row), and both months use the same
-  stored duties (every month's versions), so the parts always add up to the trip.
+  stored duties (every month's versions), so the parts always add up to the trip. FLICA lists a pairing on its first
+  day only, so the next month's page may never show a trip begun before it: that month's SICK block over the trip's
+  days there takes the trip's part (fwSickTails), else the trip's own month keeps it.
 - The rest of a trip in a second sick block counts 0 h (each trip once); sick in the middle of a trip still on the
   schedule has its credit shown as not on file (the part not flown is not known). A sick block with a day SICK from the
   month's first version, or cleared by another code before it turned SICK, is unknown too (never the known part
-  alone); the Sick total then reads "?" (or "h + ?") instead of a short figure.
+  alone; the row names the day), and so is SICK, then another code, then SICK again. The Sick total then reads "?" (or
+  "h + ?") instead of a short figure. The schedule month itself counts as the newest version, so a trip turned SICK
+  while the stored versions wait for a new trip's times is still found.
 - The Sick total's bank chain lists every step from the advice (earlier months' bank debits and accruals, the bank
   part only), so it adds up to the figure before the month's debit; a month whose schedule is not on file is named as
   counted with no sick. "Next" names the next bid month's true-up and counts the accruals that post before it. When
