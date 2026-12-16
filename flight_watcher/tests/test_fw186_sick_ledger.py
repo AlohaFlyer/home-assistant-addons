@@ -98,6 +98,14 @@ def test_a_trip_across_the_bid_period_edge_counts_its_part_in_each_month():
     r = _js(js)
     assert [round(x, 4) if isinstance(x, float) else x for x in r] == [
         round(800 / 60, 4), round(400 / 60, 4), "split", True, 20.0, 0, "other", 20]
+    # the home month's page item can end at its last row (Jan 29 here); its duties still split it. A month whose own
+    # record lacks the duties takes them from the shared map (du: every month's versions), so the parts still add up
+    js2 = ("const V=%s, M={items: V[1].items}; const jan={from:'2027-01-01',to:'2027-01-30'}, feb={from:'2027-01-31',to:'2027-02-28'};"
+           "const S=JSON.parse(JSON.stringify(V)); S[0].items[0].end='2027-01-29';"
+           "const N=JSON.parse(JSON.stringify(V)); const du={'X3001|2027-01-29': N[0].trips['X3001|2027-01-29'].duties}; delete N[0].trips['X3001|2027-01-29'].duties;"
+           "console.log(JSON.stringify([fwSickBlocks(M, S, (d) => d <= '2027-01-30', jan)[0].h,"
+           " fwSickBlocks(M, N, (d) => d <= '2027-01-30', jan, du)[0].h, fwSickBlocks(M, N, (d) => d >= '2027-01-31', feb, du)[0].h]))") % json.dumps(v)
+    assert [round(x, 4) for x in _js(js2)] == [round(800 / 60, 4), round(800 / 60, 4), round(400 / 60, 4)]
 
 
 def test_sick_in_the_middle_of_a_trip_still_on_the_schedule_is_unknown():
@@ -105,6 +113,20 @@ def test_sick_in_the_middle_of_a_trip_still_on_the_schedule_is_unknown():
          _v("4.002", [("X4004", "2027-04-12", "2027-04-13"), ("SICK", "2027-04-14", "2027-04-15")], {"X4004|2027-04-12": "9:00"})]
     r = _js("const V=%s; console.log(JSON.stringify(fwSickBlocks({items: V[1].items}, V, () => true)))" % json.dumps(v))
     assert r[0]["h"] is None and r[0]["orig"][0]["part"] == "flown" and r[0]["orig"][0]["full"] == 20.0
+
+
+def test_a_sick_day_whose_trip_was_never_on_file_makes_its_block_unknown():
+    # SICK from the first version on (Apr 22-23) merges with a known trip's SICK days (Apr 20-21): the block is
+    # unknown, never the known part alone; a day nothing was ever on (Apr 24) adds nothing to a known block
+    v = [_v("4.001", [("X5005", "2027-04-20", "2027-04-21"), ("SICK", "2027-04-22", "2027-04-23")], {"X5005|2027-04-20": "12:00"}),
+         _v("4.002", [("SICK", "2027-04-20", "2027-04-23")], {})]
+    w = [_v("4.001", [("X5005", "2027-04-20", "2027-04-21")], {"X5005|2027-04-20": "12:00"}),
+         _v("4.002", [("SICK", "2027-04-20", "2027-04-24")], {})]
+    c = [_v("4.001", [("X5005", "2027-04-20", "2027-04-21")], {"X5005|2027-04-20": "12:00"}),
+         _v("4.002", [("RES", "2027-04-20", "2027-04-21")], {}), _v("4.003", [("SICK", "2027-04-20", "2027-04-21")], {})]
+    r = _js("const A=%s, B=%s, C=%s; const f=(V) => fwSickBlocks({items: V[V.length - 1].items}, V, () => true)[0].h;"
+            " console.log(JSON.stringify([f(A), f(B), f(C)]))" % (json.dumps(v), json.dumps(w), json.dumps(c)))
+    assert r == [None, 12.0, None]
 
 
 def test_an_unknown_credit_makes_that_debit_and_every_later_one_unknown():
@@ -269,7 +291,8 @@ def test_the_card_shows_each_sick_blocks_trip_and_where_its_pay_comes_from():
     assert "12:00" in sk["txt"] and "bank 9:30 + vac 2:30" in sk["txt"]
     assert "Sick bank on the Nov 6, 2026 advice 2.00 h; +7.50 h October accrual expected Dec 7, 2026 (PWA 12.A.1.a)." in sk["tip"]
     assert "FLICA's Other credit 12:00 matches" in sk["tip"] and "Feb 22, 2027 (PWA 6.D.1)" in sk["tip"]
-    assert "The bank is out: further sick is paid from vacation (the Chief Pilot's approval of Nov 5, 2026)." in sk["tip"]
+    assert ("The bank is out: December's sick (the Jan 22, 2027 advice) is paid from vacation (the Chief Pilot's approval"
+            " of Nov 5, 2026), until a month's accrual (PWA 12.A.1) refills it.") in sk["tip"]
     assert ("November sick 12:00 at the original trips' credit is in this check (PWA 12.B.6.a): sick bank 9:30"
             " (9.50 h to 0.00 h), vacation 2:30") in g["chk"]["Dec 22"]
     assert "sick" not in g["chk"]["Dec 7"].lower()
@@ -305,18 +328,35 @@ def test_source_marks_the_ledger_display_only():
     assert chr(0x2014) not in SRC[SRC.index("const FWS_ACC = "):SRC.index("const fwpMd5 = ")]
 
 
+def _sick_ok_tip(got):
+    return got["acc"]["tags"][0]["tip"]
+
+
 def test_the_card_never_shows_a_bank_split_it_cannot_know():
     # 1.8.6 review: the replaced trip's version not on file (the versions file not loaded yet, or pruned): the block's
     # credit is unknown, so no "Paid from", no bank figures and no "Next"; the tag stays "sick"
     unk = _sick_states(leave=LV)
     unk["sensor.flight_watcher_schedule_versions"]["attributes"]["months"]["2026-11"]["versions"] = []
-    got = _render([("unk", SICK_JS, unk)])
+    # no FLICA month credit: Other is not counted, and neither tooltip says the sick is inside it
+    nofc = _sick_states(leave=LV)
+    nofc["sensor.flight_watcher_schedule"]["attributes"]["months"]["2026-11"]["totals"] = {}
+    # a bank left over and an accrual posting before the next true-up: "Next" counts it
+    acc = _sick_states(leave=dict(LV, sick=20.0, acc_sick=5.65))
+    got = _render([("unk", SICK_JS, unk), ("nofc", SICK_JS, nofc), ("acc", SICK_JS, acc)])
+    nf = got["nofc"]
+    assert "Other is not counted this bid period, so it is not in Credit or Pay-Gross." in nf["tags"][0]["tip"]
+    assert "Inside Other" not in nf["thrs"]["Sick"]["tip"] and "totals count it once" not in nf["tags"][0]["tip"]
+    assert "\u0001" not in nf["text"] and "SKO" not in got["unk"]["tags"][0]["tip"]
+    assert "FLICA's month credit holds it; the totals count it once (Other)." in _sick_ok_tip(got)
+    a = got["acc"]["thrs"]["Sick"]["tip"]
+    assert ("Next: December's sick (the Jan 22, 2027 advice) has 21:09 in the bank (with November's 5.65 h accrual),"
+            " then vacation (the Chief Pilot's approval of Nov 5, 2026).") in a
     u = got["unk"]
     assert [(t["d"], t["tag"]) for t in u["tags"]] == [("2026-11-03", "sick")] and "vac2" not in u["tags"][0]["cls"]
     tip = u["tags"][0]["tip"]
     assert "Paid from: not shown" in tip and "sick bank" not in tip and "Paid from: ," not in tip
     sk = u["thrs"]["Sick"]
-    assert "orig. credit" in sk["txt"] and "bank 0:00" not in sk["txt"] and "Next:" not in sk["tip"]
+    assert "orig. credit" in sk["txt"] and "?" in sk["txt"] and "0:00" not in sk["txt"] and "Next:" not in sk["tip"]
     assert "Where it is paid from is not shown" in sk["tip"]
     assert "the sick bank and vacation split is not shown" in u["chk"]["Dec 22"]
 
@@ -336,3 +376,18 @@ def test_the_check_tax_note_follows_the_engines_own_rule():
     assert r[1][0] == "" and r[1][1] == "; 2027 federal tables (IRS Pub 15-T 2027) and limits"
     assert r[1][2] == "; 2026 tax tables and limits until 2028's are loaded"
     assert r[2][1] == ""
+
+
+def test_sick_pins_keep_a_clearing_code_and_each_turn_to_sick():
+    import versions as VER
+    it = lambda t, a, b: {"trip": t, "start": a, "end": b}  # noqa: E731
+    vs = [{"items": [it("X1001", "2027-05-03", "2027-05-04")]},           # 0: the trip
+          {"items": []},                                                  # 1: empty (keeps it)
+          {"items": [it("RES", "2027-05-03", "2027-05-04")]},             # 2: a code clears it
+          {"items": []},
+          {"items": [it("SICK", "2027-05-03", "2027-05-04")]},            # 4: SICK after the code
+          {"items": [it("SICK", "2027-05-03", "2027-05-04")]},            # 5: still SICK (no pin)
+          {"items": [it("X2002", "2027-05-03", "2027-05-03")]},           # 6: a new trip on one day
+          {"items": [it("SICK", "2027-05-03", "2027-05-03")]},            # 7: SICK again
+          {"items": [it("SICK", "2027-05-09", "2027-05-09")]}]            # 8: SICK on a day nothing was on
+    assert VER.sick_pins(vs) == {2, 4, 6, 7}

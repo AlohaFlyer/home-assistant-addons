@@ -25,7 +25,7 @@ the versions file the Watcher writes for it (versions.py); no FLICA, portal cont
 - A day paid without flying keeps its pay in the row (Ryan, Dec 15: "leave the paygross and paynet in those columns
   even when they were converted to sick pay or vacation pay"): a sick block's first day shows its trip's credit pay in
   Pay-Gross and Pay-Net, and each VAC day its 4:00 (PWA 6.J.1.c), on every card. The rows now add up to the month's
-  Pay-Gross; the totals themselves are unchanged.
+  Pay-Gross whenever Other is counted; the totals themselves are unchanged.
 - Display only: FLICA's month credit already holds the sick credit, and Other prices it into Credit, Pay-Gross and the
   checks; nothing is added twice. A pilot's card (no pay model) shows the trips and their credit, not the bank.
 
@@ -40,12 +40,18 @@ the versions file the Watcher writes for it (versions.py); no FLICA, portal cont
   (sick_pins, the card's own walk); the card finds the same trip as on every version.
 - A sick trip across the bid period's edge counted its whole credit in both months, so the bank was debited twice.
   Each month now takes its part (fwSplit, each duty in the bid period of its HST departure, PWA 4.A; by block share
-  without the duties' credit, an estimate; with no duties on file the bid period of its first day takes it all).
+  without the duties' credit, an estimate; with no duties on file the bid period of its first day takes it all). The
+  bid period of the trip's first day decides (a page's item can end at its last row), and both months use the same
+  stored duties (every month's versions), so the parts always add up to the trip.
 - The rest of a trip in a second sick block counts 0 h (each trip once); sick in the middle of a trip still on the
-  schedule has its credit shown as not on file (the part not flown is not known).
-- The Sick total's bank chain lists every step from the advice (earlier months' debits and accruals too); a month
-  whose schedule is not on file is named as counted with no sick. When Other is not counted (a PAYP of unknown
-  credit), the tooltips no longer say the sick credit is inside it.
+  schedule has its credit shown as not on file (the part not flown is not known). A sick block with a day SICK from the
+  month's first version, or cleared by another code before it turned SICK, is unknown too (never the known part
+  alone); the Sick total then reads "?" (or "h + ?") instead of a short figure.
+- The Sick total's bank chain lists every step from the advice (earlier months' bank debits and accruals, the bank
+  part only), so it adds up to the figure before the month's debit; a month whose schedule is not on file is named as
+  counted with no sick. "Next" names the next bid month's true-up and counts the accruals that post before it. When
+  Other is not counted (no FLICA month credit, a PAYP of unknown credit), neither the row nor the Sick total says the
+  sick credit is inside it.
 - The check tooltip's tax year note follows fwgCheck's own rule (no tax_year on the pay model: its own tables serve
   every year).
 
