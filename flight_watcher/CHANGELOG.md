@@ -22,8 +22,8 @@ the versions file the Watcher writes for it (versions.py); no FLICA, portal cont
   approval on file, else shown as not covered. The tooltip also gives the worst case (no accrual posting in time),
   what is left in the bank, and that vacation used for sick lowers the unused vacation paid on Feb 22 (PWA 6.D.1).
 - The true-up check's tooltip says how much sick it pays and from which bank, and when Other does not count it, how
-  much of it the estimate holds (the per-check model prices FLICA's month credit the card does not price, as far as it
-  goes; none when that credit is not on file or leaves no room).
+  much of the known sick credit the estimate leaves out (what counting it would add: the per-check model prices
+  FLICA's month credit the card does not price as far as it goes, and never pays under the 75:00 MMG).
 - A day paid without flying keeps its pay in the row (Ryan, Dec 15: "leave the paygross and paynet in those columns
   even when they were converted to sick pay or vacation pay"): a sick block's first day shows its trip's credit pay in
   Pay-Gross and Pay-Net, and each VAC day its 4:00 (PWA 6.J.1.c), on every card. The rows now add up to the month's
@@ -48,8 +48,8 @@ the versions file the Watcher writes for it (versions.py); no FLICA, portal cont
   day only, so the next month's page may never show a trip begun before it: the months are walked oldest first
   (fwSickChain), and the trip goes on the next month's SICK days through its last day (it replaces any older trip or
   code the walk kept there, and two SICK blocks over it count it once; a trip or code starting on its last day, back to
-  back, stays: a trip's credit counts, a code there leaves the block unknown); with no SICK day of it there the trip's
-  own month keeps its part. With no duties on file the next month's SICK days
+  back, stays beside it: a trip's credit counts too, a code there leaves the block unknown); with no SICK day of it
+  there the trip's own month keeps its part. With no duties on file the next month's SICK days
   over it count 0:00 (its first day's month took it all), not unknown.
 - The rest of a trip in a second sick block counts 0 h (each trip once); sick in the middle of a trip still on the
   schedule has its credit shown as not on file (the part not flown is not known). A sick block with a day SICK from the
@@ -63,9 +63,9 @@ the versions file the Watcher writes for it (versions.py); no FLICA, portal cont
   part only), so it adds up to the figure before the month's debit; a month whose schedule is not on file is named as
   counted with no sick. "Next" names the next bid month's true-up and counts the accruals that post before it. When
   Other is not counted (no FLICA month credit, a PAYP of unknown credit), neither the row nor the Sick total says the
-  sick credit is inside it; they say how much of it the true-up estimate holds (all, part or none: only the admin's
-  per-check model adds FLICA's month credit the card does not price; a pilot's card adds nothing; a PAYP estimate
-  holds it).
+  sick credit is inside it; they say whether the true-up estimate is short of the known sick credit, and by how much
+  (only the admin's per-check model adds FLICA's month credit the card does not price, under the 75:00 MMG floor; a
+  pilot's card adds nothing; a PAYP estimate holds it).
 - The check tooltip's tax year note follows fwgCheck's own rule (no tax_year on the pay model: its own tables serve
   every year).
 

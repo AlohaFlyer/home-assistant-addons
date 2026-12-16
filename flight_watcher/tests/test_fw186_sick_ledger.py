@@ -165,6 +165,28 @@ def test_a_trip_the_next_months_page_never_lists_gives_that_month_its_part():
     assert r[10] == [[20.0], [[0, [["X3001", 0, "tail"]], False, []]], 20.0]
 
 
+def test_a_back_to_back_trip_on_the_edge_trips_last_day_counts_beside_it():
+    # 1.8.6 review round 6: X3001 Jan 29 - 31 (15:00, three 5:00 duties), so its only day in February's bid period
+    # (from Jan 31) is its last. R4002 (6:00) starts that day, back to back, and both turned SICK: February holds the
+    # trip's 5:00 and R4002's 6:00, January its 10:00. A reserve starting there instead leaves February unknown
+    du = [{"dep": 600 + 1440 * i, "blk": 300, "tcrd": "5:00"} for i in range(3)]
+    jan = [{"ver": "1.001", "items": [{"trip": "X3001", "start": "2027-01-29", "end": "2027-01-31"}],
+            "trips": {"X3001|2027-01-29": {"credit": "15:00", "blk": "15:00", "duties": du}}},
+           {"ver": "1.002", "items": [{"trip": "SICK", "start": "2027-01-29", "end": "2027-01-31"}], "trips": {}}]
+    feb = lambda t, tr: [{"ver": "2.001", "items": [{"trip": t, "start": "2027-01-31", "end": "2027-01-31"}], "trips": tr},  # noqa: E731
+                         {"ver": "2.002", "items": [{"trip": "SICK", "start": "2027-01-31", "end": "2027-01-31"}], "trips": {}}]
+    js = ("const J=%s, C=%s, du={'X3001|2027-01-29': J[0].trips['X3001|2027-01-29'].duties};"
+          "const jb={from:'2027-01-01',to:'2027-01-30'}, fb={from:'2027-01-31',to:'2027-02-28'};"
+          "console.log(JSON.stringify(C.map((F) => { const by=fwSickChain(['2027-01', '2027-02'], (k, pre) => k === '2027-01'"
+          " ? fwSickBlocks({items: J[1].items}, J, (d) => d <= jb.to, jb, du, pre) : fwSickBlocks({items: F[1].items}, F, (d) => d >= fb.from, fb, du, pre),"
+          " (k) => k === '2027-02' ? '2027-01' : '2026-12');"
+          " return [by['2027-01'].map((b) => b.h), by['2027-02'].map((b) => [b.h, b.orig.map((x) => [x.trip, x.h, x.part]), b.lost])]; })))") % (
+        json.dumps(jan), json.dumps([feb("R4002", {"R4002|2027-01-31": {"credit": "6:00"}}), feb("RES", {})]))
+    r = _js(js)
+    assert r[0] == [[10.0], [[11.0, [["R4002", 6.0, ""], ["X3001", 5.0, "tail"]], []]]]
+    assert r[1] == [[10.0], [[None, [["X3001", 5.0, "tail"]], ["2027-01-31"]]]]
+
+
 def test_the_schedule_month_is_the_newest_version_and_a_code_before_sick_clears_the_trip():
     # the stored versions lag the live month (a new trip's times still being read): a day still a trip in the last
     # stored version but SICK on the live month takes that trip; SICK, then RES, then SICK again is unknown
@@ -436,36 +458,48 @@ def test_the_card_never_shows_a_bank_split_it_cannot_know():
         m["items"].append({"trip": "PAYP", "start": "2026-11-20", "end": "2026-11-20", "lay": ""})
         m["days"][19] = ["2026-11-20", "PAYP", ""]; m["totals"] = {"credit": credit}
         return st
-    noroom = _sick_states(leave=LV)
-    noroom["sensor.flight_watcher_schedule"]["attributes"]["months"]["2026-11"]["totals"] = {"credit": "4:00"}
+    def vac_month(st, credit, payp=False):  # VAC Nov 10-30 (84:00, Pay-Gross over the 75:00 MMG)
+        m = st["sensor.flight_watcher_schedule"]["attributes"]["months"]["2026-11"]
+        m["items"] = [x for x in m["items"] if x["trip"] != "VAC"] + [{"trip": "VAC", "start": "2026-11-10", "end": "2026-11-30", "lay": ""}]
+        for d in range(10, 31):
+            m["days"][d - 1] = [f"2026-11-{d:02d}", "VAC", ""]
+        if payp:
+            m["items"].append({"trip": "PAYP", "start": "2026-11-01", "end": "2026-11-01", "lay": ""}); m["days"][0] = ["2026-11-01", "PAYP", ""]
+        m["totals"] = {"credit": credit}
+        return st
     got = _render([("unk", SICK_JS, unk), ("nofc", SICK_JS, nofc), ("acc", SICK_JS, acc), ("lost", SICK_JS, lost), ("payp", SICK_JS, payp),
-                   ("noroom", SICK_JS, noroom), ("part", SICK_JS, with_payp(_sick_states(leave=LV), "10:00")),
+                   ("noroom", SICK_JS, vac_month(_sick_states(leave=LV), "84:00")),
+                   ("part", SICK_JS, vac_month(_sick_states(leave=LV), "90:00", payp=True)),
                    ("pilotp", SICK_JS, with_payp(_sick_states(role="pilot"), "90:00"))])
     lt = got["lost"]["tags"][0]["tip"]
     assert "replaces H9101 Nov 3 (12:00, version 11.001) and Nov 5 (what it replaced is not on file)." in lt
     assert "Not every day's trip is on file, so the block's credit is not shown." in lt and "?" in got["lost"]["thrs"]["Sick"]["txt"]
     nf = got["nofc"]
-    assert ("Other is not counted this bid period, so this sick credit is not in Credit, Pay-Gross or the true-up estimate"
-            " (FLICA's month credit is not on file).") in nf["tags"][0]["tip"]
+    # (under the 75:00 MMG either way: the estimate is not short of it)
+    assert ("Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross; the true-up estimate is"
+            " not short of the known sick credit (FLICA's month credit the card does not price holds it, or the 75:00 MMG"
+            " pays more).") in nf["tags"][0]["tip"]
     assert "Inside Other" not in nf["thrs"]["Sick"]["tip"] and "totals count it once" not in nf["tags"][0]["tip"]
     assert "\u0001" not in nf["text"] and "SKO" not in got["unk"]["tags"][0]["tip"]
     assert "FLICA's month credit holds it; the totals count it once (Other)." in _sick_ok_tip(got)
-    assert "not in this estimate (FLICA's month credit is not on file)" in nf["chk"]["Dec 22"]
+    assert "leaves out" not in nf["chk"]["Dec 22"] and "75:00 MMG" in nf["chk"]["Dec 22"]
     # Other not counted (a PAYP whose credit is unknown) but FLICA's month credit on file: the true-up prices the sick
     # credit from it (FLICA credit the card does not price), so the check never says it is left out
     pp = got["payp"]
-    assert "not in this estimate" not in pp["chk"]["Dec 22"] and "FLICA credit the card does not price" in pp["chk"]["Dec 22"]
+    assert "leaves out" not in pp["chk"]["Dec 22"] and "FLICA credit the card does not price" in pp["chk"]["Dec 22"]
     assert "November sick 12:00 at the original trips' credit is paid on this true-up" in pp["chk"]["Dec 22"]
-    assert "the true-up estimate prices it from FLICA's month credit." in pp["tags"][0]["tip"]
-    # round 5: only what the estimate really holds. FLICA's month credit with no room above what the card counts (VAC
-    # 4:00 only): the check says the sick is not in it; a PAYP of unknown credit and 10:00: 6:00 of it, short of 12:00;
-    # a pilot's card (no per-check model: the true-up is Pay-Gross less the advance): not in it
+    assert "the true-up estimate is not short of the known sick credit" in pp["tags"][0]["tip"]
+    # rounds 5-6: only what the estimate really leaves out, above the 75:00 MMG (VAC Nov 10-30, 84:00). FLICA's month
+    # credit with no room above what the card counts: all 12:00; a PAYP of unknown credit and 90:00: 6:00 of it; a
+    # pilot's card (no per-check model: the true-up is Pay-Gross less the advance): not in it
     nr = got["noroom"]
-    assert "not in this estimate (FLICA's month credit leaves no room for it above what the card counts)" in nr["chk"]["Dec 22"]
-    assert "this sick credit is not in Credit, Pay-Gross or the true-up estimate." in nr["tags"][0]["tip"]
+    assert "November sick 12:00 at the original trips' credit is paid on this true-up" in nr["chk"]["Dec 22"]
+    assert "; this estimate leaves out 12:00 of it" in nr["chk"]["Dec 22"] and "MMG" not in nr["chk"]["Dec 22"]
+    assert ("the true-up estimate leaves out 12:00 of the known sick credit (FLICA's month credit the card does not price is"
+            " short of it).") in nr["tags"][0]["tip"]
     pt = got["part"]
-    assert "this estimate adds only 6:00 of FLICA credit the card does not price" in pt["chk"]["Dec 22"]
-    assert "the true-up estimate adds only 6:00 of FLICA's month credit the card does not price, short of its 12:00." in pt["tags"][0]["tip"]
+    assert "; this estimate leaves out 6:00 of it" in pt["chk"]["Dec 22"]
+    assert "the true-up estimate leaves out 6:00 of the known sick credit" in pt["tags"][0]["tip"]
     pl = got["pilotp"]
     assert "this sick credit is not in Credit, Pay-Gross or the true-up estimate." in pl["tags"][0]["tip"] and "prices it" not in pl["text"]
     assert "not in this estimate" not in got["acc"]["chk"]["Dec 22"]

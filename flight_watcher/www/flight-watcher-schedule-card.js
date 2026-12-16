@@ -298,13 +298,15 @@ const fwSickBlocks = (mon, vers, inP, bp, du, pre) => {
   // the month before's trips across the edge: on their SICK days here the trip itself (it was on them when it turned
   // SICK, so an older trip or code the walk kept there was gone), unless this page lists the trip (then it takes its own
   // part). On its last day the next activity can start (FLICA starts it on the day a trip comes home): a trip or a code
-  // the walk found starting there stays
+  // the walk found starting there stays, beside the trip (also)
+  const also = {};
   for (const p of pre || []) for (const d of want) {
     if (d > p.last) continue;
-    const o = orig[d];
-    if (o && `${o.trip}|${o.start}` === `${p.trip}|${p.start}`) { p.taken = true; continue; }
-    if (d === p.last && (o ? o.start >= p.last : lost[d] && lost[d] !== "0" && lost[d] >= p.last)) continue;
-    orig[d] = { trip: p.trip, start: p.start, end: p.last, h: p.h, full: p.full, ver: p.ver, est: p.est, tail: true }; delete lost[d]; p.taken = true;
+    const o = orig[d], t = { trip: p.trip, start: p.start, end: p.last, h: p.h, full: p.full, ver: p.ver, est: p.est, tail: true };
+    p.taken = true;
+    if (o && `${o.trip}|${o.start}` === `${p.trip}|${p.start}`) continue;
+    if (d === p.last && (o ? o.start >= p.last : lost[d] && lost[d] !== "0" && lost[d] >= p.last)) { (also[d] = also[d] || []).push(t); continue; }
+    orig[d] = t; delete lost[d];
   }
   const live = new Set(((mon && mon.items) || []).filter((it) => it && isP(it.trip)).map((it) => `${it.trip}|${it.start}`));
   const ok = (x) => x && typeof x.dep === "number" && typeof x.blk === "number";
@@ -312,30 +314,32 @@ const fwSickBlocks = (mon, vers, inP, bp, du, pre) => {
   return blocks.map((b, bi) => {
     const o = [], ls = []; let cont = false;
     for (const d of b.days) {
-      const x = orig[d];
-      if (!x) { if (lost[d]) ls.push(d); continue; }  // a day nothing was ever on (a day off) adds nothing
-      const k = `${x.trip}|${x.start}`;
-      if (used.has(k)) { if (used.get(k) !== bi) cont = true; continue; }
-      used.set(k, bi);
-      const y = { trip: x.trip, start: x.start, end: x.end, h: x.h, full: x.h, ver: x.ver, est: false, part: "" };
-      if (x.tail) { y.full = x.full; y.est = !!x.est; y.part = "tail"; }
-      else if (live.has(k)) { y.h = null; y.part = "flown"; }
-      else if (x.h != null && bp && FWG_ISO.test(bp.from || "") && FWG_ISO.test(bp.to || "")) {
-        const dd = [x.duties, (du || {})[k]].find((a) => Array.isArray(a) && a.length && a.every(ok));
-        const sp = dd ? fwSplit(x.start, dd.map((u) => ({ dep: u.dep, blk: u.blk, tcrd: u.tcrd })), bp.from, bp.to, x.h, x.bl) : null;
-        const home = bp.from <= x.start && x.start <= bp.to;
-        if (sp && sp.cr != null) {
-          if (!sp.whole) { y.h = sp.cr / 60; y.est = !!sp.est; y.part = "split"; }
-          if (sp.side === "after" && sp.outCr > 0) {  // its last day: the last duty's arrival day (or the item's end)
-            y.out = sp.outCr / 60; const l = fwgDay(x.start, Math.max(...dd.map((u) => Math.floor((u.dep + u.blk) / 1440)))); y.last = l > x.end ? l : x.end;
+      if (lost[d]) ls.push(d);
+      for (const x of [orig[d], ...(also[d] || [])]) {  // none: a day nothing was ever on (a day off) adds nothing
+        if (!x) continue;
+        const k = `${x.trip}|${x.start}`;
+        if (used.has(k)) { if (used.get(k) !== bi) cont = true; continue; }
+        used.set(k, bi);
+        const y = { trip: x.trip, start: x.start, end: x.end, h: x.h, full: x.h, ver: x.ver, est: false, part: "" };
+        if (x.tail) { y.full = x.full; y.est = !!x.est; y.part = "tail"; }
+        else if (live.has(k)) { y.h = null; y.part = "flown"; }
+        else if (x.h != null && bp && FWG_ISO.test(bp.from || "") && FWG_ISO.test(bp.to || "")) {
+          const dd = [x.duties, (du || {})[k]].find((a) => Array.isArray(a) && a.length && a.every(ok));
+          const sp = dd ? fwSplit(x.start, dd.map((u) => ({ dep: u.dep, blk: u.blk, tcrd: u.tcrd })), bp.from, bp.to, x.h, x.bl) : null;
+          const home = bp.from <= x.start && x.start <= bp.to;
+          if (sp && sp.cr != null) {
+            if (!sp.whole) { y.h = sp.cr / 60; y.est = !!sp.est; y.part = "split"; }
+            if (sp.side === "after" && sp.outCr > 0) {  // its last day: the last duty's arrival day (or the item's end)
+              y.out = sp.outCr / 60; const l = fwgDay(x.start, Math.max(...dd.map((u) => Math.floor((u.dep + u.blk) / 1440)))); y.last = l > x.end ? l : x.end;
+            }
+          }
+          else if (!home || x.end > bp.to) {  // no duties on file: the bid period of its first day takes it all
+            y.h = home ? x.h : 0; y.est = true; y.part = home ? "home" : "other";
+            if (home) { y.out = 0; y.last = x.end; }
           }
         }
-        else if (!home || x.end > bp.to) {  // no duties on file: the bid period of its first day takes it all
-          y.h = home ? x.h : 0; y.est = true; y.part = home ? "home" : "other";
-          if (home) { y.out = 0; y.last = x.end; }
-        }
+        o.push(y);
       }
-      o.push(y);
     }
     const h = ls.length ? null : o.length && o.every((x) => x.h != null) ? o.reduce((a, x) => a + x.h, 0) : !o.length && cont ? 0 : null;
     return { start: b.start, end: b.end, days: b.days, orig: o, h, cont: cont && !o.length && !ls.length, rest: cont, lost: ls };
@@ -2836,13 +2840,14 @@ class FlightWatcherScheduleCard extends HTMLElement {
         const xh = fc == null || !oc.length || sum.ppEst || sum.ppUnk ? 0 : fc - sum.cr - sum.vac - sum.cut;
         if (xh > 1 / 120) { sum.oth = xh; sum.othCodes = oc; sum.gross += xh * RATE; sum.net += xh * RATE * (1 - (fed + stt) / 100); } }
       const fBlk = fl(tt.block), fCr = fl(tt.credit), crAll = sum.cr + sum.vac + (sum.oth || 0);
-      // 1.8.6: how much of the bid period's sick credit the true-up estimate holds. Other counts it into Pay-Gross, and
-      // so does a PAYP estimate (FLICA's month credit less the rest); without either only the admin's per-check model
-      // adds FLICA's month credit the card does not price (mPay's xh), as far as it goes; the flat path adds nothing
+      // 1.8.6: what the true-up estimate does with the bid period's sick credit. Other counts it into Pay-Gross, and so
+      // does a PAYP estimate (FLICA's month credit less the rest); without either only the admin's per-check model (skPC)
+      // adds FLICA's month credit the card does not price (mPay's xh), as far as it goes, and never pays under the 75:00
+      // MMG; the flat path adds nothing. skMh: the known sick credit it leaves out (what counting all of it would add)
       const skH = skB.reduce((a, b) => a + (b.h || 0), 0);
-      const skPx = !noYear && sum.gross > 0 && PMa && Array.isArray((PMa.tables || {}).single) && PMa.ytd && FWG_ISO.test(PMa.last_stub || "")
-        ? Math.max(0, (fCr || 0) - crAll - sum.cut) : 0;
-      const skIn = sum.oth || sum.ppEst || (skH > 0.005 && skPx >= skH - 1 / 120) ? "all" : skPx > 1 / 120 ? "part" : "none";
+      const skPC = !noYear && sum.gross > 0 && !!(PMa && Array.isArray((PMa.tables || {}).single) && PMa.ytd && FWG_ISO.test(PMa.last_stub || ""));
+      const skPx = skPC ? Math.max(0, (fCr || 0) - crAll - sum.cut) : 0, skMg = 75 * RATE;
+      const skMh = skPC && !sum.oth && !sum.ppEst && skH > skPx ? Math.max(0, Math.max(sum.gross + skH * RATE, skMg) - Math.max(sum.gross + skPx * RATE, skMg)) / RATE : 0;
       // 1.6.2 review: in the award-only view the figures checked against come from the award file, not FLICA
       const srcW = awd0 ? "award" : "FLICA", srcT = awd0 ? "the award file shows" : "FLICA shows";
       const chk = (mine, flica) => flica == null ? "" : Math.abs(mine - flica) < 1 / 60 ? ` <span class="okc" title="matches ${awd0 ? "the award file" : "FLICA"}">&#10003;</span>` : ` <span class="bad" title="${srcT} ${hm(flica)}">${srcW} ${hm(flica)}</span>`;
@@ -2918,11 +2923,9 @@ class FlightWatcherScheduleCard extends HTMLElement {
             return this._esc([`${di}: ${r.what}.`, `Gross ${c2(r.gross)}${r.erCash ? ` (with ${c2(r.erCash)} ER 415(c) excess)` : ""}`,
               `Federal ${c2(r.fed)}, Social Security ${c2(r.ss)}, Medicare ${c2(fwgR2(r.med + r.addl))}`,
               ...fwgNotes(r, PM),  // 1.8.5 (p): imputed travel, the federal calibration (only when used)
-              // 1.8.6: the sick hours this check pays and where they come from, and how much of this month's the estimate
-              // holds (skIn)
-              ...(skTip[di] || []).map((t) => !t.startsWith(`${MONTHS[m]} sick`) || skIn === "all" ? t
-                : skIn === "part" ? `${t}; this estimate adds only ${hm(skPx)} of FLICA credit the card does not price`
-                : `${t}; not in this estimate (${fCr == null ? "FLICA's month credit is not on file" : "FLICA's month credit leaves no room for it above what the card counts"})`),
+              // 1.8.6: the sick hours this check pays and where they come from, and the known sick credit of this month the
+              // estimate leaves out (skMh)
+              ...(skTip[di] || []).map((t) => t.startsWith(`${MONTHS[m]} sick`) && skMh > 1 / 60 ? `${t}; this estimate leaves out ${hm(skMh)} of it${fCr == null ? " (FLICA's month credit is not on file)" : ""}` : t),
               `401(k) ${c2(r.def)}, benefits ${c2(r.pre)}, after-tax deductions ${c2(r.aft)}`,
               `Net ${c2(r.net)}; to main checking after ${c2(+PM.allot || 0)} allotments ${c2(r.toChk)}`,
               `Estimate from pay stubs through ${PM.last_stub}${taxN(+di.slice(0, 4))}.`].join("\n"));
@@ -2946,9 +2949,9 @@ class FlightWatcherScheduleCard extends HTMLElement {
       // 1.8.6: the bid period's sick at the original trips' credit and where it is paid from (display only: inside Other)
       // what the totals do with the sick credit when Other does not count it (a row's SKO and the Sick total)
       const skOff = sum.oth ? "" : sum.ppEst ? "Other is not counted this bid period: the PAYP estimate (FLICA's month credit less everything else) holds this sick credit."
-        : skIn === "all" ? "Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross; the true-up estimate prices it from FLICA's month credit."
-        : skIn === "part" ? `Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross; the true-up estimate adds only ${hm(skPx)} of FLICA's month credit the card does not price${skH > 0.005 ? `, short of its ${hm(skH)}` : ""}.`
-        : `Other is not counted this bid period, so this sick credit is not in Credit, Pay-Gross or the true-up estimate${fCr == null ? " (FLICA's month credit is not on file)" : ""}.`;
+        : !skPC ? "Other is not counted this bid period, so this sick credit is not in Credit, Pay-Gross or the true-up estimate."
+        : `Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross${skMh > 1 / 60 ? `; the true-up estimate leaves out ${hm(skMh)} of the known sick credit (${fCr == null ? "FLICA's month credit is not on file" : "FLICA's month credit the card does not price is short of it"}).`
+          : skH > 0.005 ? "; the true-up estimate is not short of the known sick credit (FLICA's month credit the card does not price holds it, or the 75:00 MMG pays more)." : "."}`;
       const skTot = (() => {
         if (!skB.length) return "";
         const known = skB.filter((b) => b.h != null), hS = known.reduce((a, b) => a + b.h, 0), unk = skB.length - known.length;
