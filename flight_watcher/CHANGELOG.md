@@ -3,8 +3,8 @@
 ## 1.8.6
 
 Ryan's pay audit request (Dec 15, 2026): sick leave paid at the original trips' credit, from the sick bank and then
-from vacation once the Chief Pilot has approved that, and accurate January paycheck forecasts. The schedule card only;
-no Watcher, FLICA, portal contract or option change.
+from vacation once the Chief Pilot has approved that, and accurate January paycheck forecasts. The schedule card and
+the versions file the Watcher writes for it (versions.py); no FLICA, portal contract or option change.
 
 ### The sick bank on the schedule card
 
@@ -28,6 +28,26 @@ no Watcher, FLICA, portal contract or option change.
   Pay-Gross; the totals themselves are unchanged.
 - Display only: FLICA's month credit already holds the sick credit, and Other prices it into Credit, Pay-Gross and the
   checks; nothing is added twice. A pilot's card (no pay model) shows the trips and their credit, not the bank.
+
+### Review fixes (adversarial review of the sick bank, Dec 15)
+
+- A sick block whose trip credit is not on file (the versions file still loading or without the trip) was debited as
+  0 h: the row said "sick bank" with an empty "Paid from", and every later month's bank came out too high. Now its
+  debit and every later one are unknown: the row is tagged "sick", and no bank split, bank figures or "Next" show.
+- The versions file kept only the award and the latest 24 versions, so after a busy month a sick day could be credited
+  with the awarded trip instead of the one it replaced (a trade in between had been dropped). versions.published now
+  also keeps, for each day that turned SICK, the version that last set the day and the one where it turned SICK
+  (sick_pins, the card's own walk); the card finds the same trip as on every version.
+- A sick trip across the bid period's edge counted its whole credit in both months, so the bank was debited twice.
+  Each month now takes its part (fwSplit, each duty in the bid period of its HST departure, PWA 4.A; by block share
+  without the duties' credit, an estimate; with no duties on file the bid period of its first day takes it all).
+- The rest of a trip in a second sick block counts 0 h (each trip once); sick in the middle of a trip still on the
+  schedule has its credit shown as not on file (the part not flown is not known).
+- The Sick total's bank chain lists every step from the advice (earlier months' debits and accruals too); a month
+  whose schedule is not on file is named as counted with no sick. When Other is not counted (a PAYP of unknown
+  credit), the tooltips no longer say the sick credit is inside it.
+- The check tooltip's tax year note follows fwgCheck's own rule (no tax_year on the pay model: its own tables serve
+  every year).
 
 ### January paychecks: the 2027 federal tables
 

@@ -6,7 +6,11 @@ the schedule card shows the trip it replaced and its credit (from the stored ver
 the sick bank, then vacation once the Chief Pilot approved it (pay model attribute `leave`: as_of, sick, acc_sick,
 vac_ok, plus banked_vac and vac for reference); a Sick item in the totals; the true-up check's tooltip; 2027 checks use
 the IRS Pub 15-T (2027) tables. Display only: FLICA's month credit already holds the sick credit (Other prices it).
-The pay model task must keep `leave` current from each advice (Sick, Banked Vacation and Vacation lines).
+The pay model task must keep `leave` current from each advice (Sick, Banked Vacation and Vacation lines), and load the
+2027 federal tables when it moves `tax_year` to 2027 (with tax_year 2027 the model's own tables apply again). An
+adversarial review's fixes are in (CHANGELOG 1.8.6 "Review fixes"): unknown credit is never debited as 0, the versions
+file also keeps the versions each SICK day needs (versions.sick_pins), and a trip across the bid period edge counts
+its part in each month.
 
 **Dec 14 (kept for history): 1.8.4 was live on Pako HI (installed Nov 25); 1.8.5 waited in its PR.** 1.8.4 holds 1.8.2 (the pot, Reserve Grid and requests follow the bid month; the schedule's other months kept
 fresh; the refresh button) and 1.8.3 / 1.8.4. Live check of 1.8.2 on 1.8.4 (Dec 13, read only, a six-lens workflow and a

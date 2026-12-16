@@ -121,7 +121,8 @@ def update(db, months, own_trips, now_iso, seen=None):
 
 
 def published(db, months):
-    """Per month, the awarded version and the latest MAX_PUBLISHED - 1 versions, newest last, without fingerprints.
+    """Per month, the awarded version and the latest MAX_PUBLISHED - 1 versions (and sick_pins), newest last, without
+    fingerprints.
     FW-0060: this goes to the versions_<key>.json file the schedule card reads (it ran about 33 KB as sensor
     attributes, over HA's 16 KB recorder limit); the sensor carries summary() only."""
     out = {}
@@ -129,10 +130,46 @@ def published(db, months):
         vers = db.get(f"sched_versions:{month}") or []
         if not vers:
             continue
-        keep = vers if len(vers) <= MAX_PUBLISHED else [vers[0]] + vers[-(MAX_PUBLISHED - 1):]
+        if len(vers) <= MAX_PUBLISHED:
+            keep = vers
+        else:  # 1.8.6 review: plus the versions the card needs to find the trip each SICK day replaced
+            idx = {0, *range(len(vers) - (MAX_PUBLISHED - 1), len(vers))} | sick_pins(vers)
+            keep = [vers[i] for i in sorted(idx)]
         out[month] = {"count": len(vers), "current": vers[-1]["ver"], "awarded": vers[0]["ver"],
                       "versions": [{k: v for k, v in r.items() if k != "fp"} for r in keep]}
     return out
+
+
+_PAIRING = re.compile(r"^[A-Z]\d{4}")
+
+
+def sick_pins(vers):
+    """1.8.6 review (Ryan, Dec 15, 2026: sick paid at the original trip's credit): the indexes of the versions the
+    schedule card's fwSickBlocks needs to find the trip each SICK day replaced, so trimming the published list
+    (MAX_PUBLISHED) never hides a trade between the award and the sick call. The same walk as the card: per day, the
+    last version that put a pairing on it or cleared it with another code before the day turned SICK, and the version
+    where it turned SICK. A day left empty keeps its state, so the versions between need not be kept."""
+    pins, mark, state = set(), {}, {}
+    for i, v in enumerate(vers or []):
+        cur = {}
+        for it in (v or {}).get("items") or []:
+            t = str((it or {}).get("trip") or "")
+            for d in _days(it.get("start"), it.get("end") or it.get("start")):
+                if t == "SICK":
+                    cur[d] = "S"
+                elif _PAIRING.match(t):
+                    if cur.get(d) != "S":
+                        cur[d] = "P"
+                elif t and d not in cur:
+                    cur[d] = "X"
+        for d, c in cur.items():
+            if c == "S":
+                if state.get(d) in ("P", "X"):  # turned SICK: the version that last set the day, and this one
+                    pins.update((mark[d], i))
+            else:
+                mark[d] = i
+            state[d] = c
+    return pins
 
 
 def summary(full):
