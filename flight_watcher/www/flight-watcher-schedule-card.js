@@ -386,6 +386,10 @@ const fwSickLedger = (leave, months, pend = true) => {
   }
   ev.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.o - b.o));
   let bank = Math.round(+leave.sick * 100) / 100, unk = false;
+  // 1.8.8 (Ryan, Dec 16, 2026): the vacation that pays past the bank counts down the same way, from the advice's
+  // Vacation and Banked Vacation lines together (leave.vac, leave.banked_vac; null: neither on file)
+  const vN = (x) => (x == null || x === "" || !(+x >= 0) ? null : +x);
+  let vbank = vN(leave.vac) == null && vN(leave.banked_vac) == null ? null : Math.round(((vN(leave.vac) || 0) + (vN(leave.banked_vac) || 0)) * 100) / 100;
   const rows = {}, debits = {}, acc = [], log = [];
   for (const e of ev) {
     if (!e.o) {
@@ -399,17 +403,18 @@ const fwSickLedger = (leave, months, pend = true) => {
     acc.length = 0;
     for (const b of e.mo.blocks || []) {
       if (b.h == null) unk = true;
-      if (unk) { rows[b.id] = { sick: 0, vac: 0, none: 0, before: bank, after: bank, debit: e.date, unk: true }; continue; }
-      const h = Math.max(0, +b.h || 0), s = Math.min(Math.max(bank, 0), h), r = h - s, b0 = bank;
+      if (unk) { rows[b.id] = { sick: 0, vac: 0, none: 0, before: bank, after: bank, debit: e.date, unk: true, vbefore: vbank, vafter: vbank }; continue; }
+      const h = Math.max(0, +b.h || 0), s = Math.min(Math.max(bank, 0), h), r = h - s, b0 = bank, v0 = vbank;
       bank -= s;
-      rows[b.id] = { sick: s, vac: ok ? r : 0, none: ok ? 0 : r, before: b0, after: bank, debit: e.date, unk: false };
+      if (ok && r > 0 && vbank != null) vbank = Math.round((vbank - r) * 100) / 100;
+      rows[b.id] = { sick: s, vac: ok ? r : 0, none: ok ? 0 : r, before: b0, after: bank, debit: e.date, unk: false, vbefore: v0, vafter: vbank };
       d.sick += s; if (ok) d.vac += r; else d.none += r;
     }
     d.after = bank; d.unk = unk;
     debits[e.mo.key] = d;
     log.push({ date: e.date, key: e.mo.key, kind: "debit", h: d.sick + d.vac + d.none, bank: d.sick, after: bank, unk });
   }
-  return { rows, debits, log, left: unk ? null : bank };
+  return { rows, debits, log, left: unk ? null : bank, vleft: unk ? null : vbank };
 };
 // 1.8.7 (Ryan, Dec 16, 2026: "When you mark something down as paid with sick bank, can you also do the math and show
 // how much is remaining after that trip and mark it on that line in an easy to understand way"): the sick bank left
@@ -417,16 +422,21 @@ const fwSickLedger = (leave, months, pend = true) => {
 // counted, the blocks debited in date order), w: the same row with no accrual still to post (the worst case). Once the
 // bank runs dry it says what vacation pays (approved) or what is short (no approval on file). Display only. null: no
 // figure to show (no row, the bank split unknown, or a block that takes nothing off, the rest of a trip counted before).
-// -> {txt ("52:30 left", "bank empty, 3:15 from vacation", "bank empty, 3:15 short"), cls ("", " vac2", " out"), tip}
+// -> {txt ("52:30 left", "bank empty, 3:15 from vacation", "bank empty, 3:15 short"; 1.8.8 with the vacation lines
+//    on file: "bank empty, 3:15 from vacation, 192:12 vac left" or "..., vacation 3:15 short"), cls ("", " vac2", " out"), tip}
 const fwSickLeft = (r, w, hm, dh, pdl, vacBy) => {
   if (!r || r.unk || !(r.sick > 0.005 || r.vac > 0.005 || r.none > 0.005)) return null;
   const none = r.none > 0.005, vac = r.vac > 0.005, dry = r.after <= 0.005;
-  const rest = none ? `${hm(r.none)} short` : vac ? `${hm(r.vac)} from vacation` : "";
+  // 1.8.8: a trip vacation pays also counts the vacation down ("3:09 from vacation, 192:12 vac left")
+  const vk = vac && r.vafter != null, vOut = vk && r.vafter < -0.005;
+  const vTxt = !vk ? "" : vOut ? `, vacation ${hm(Math.min(r.vac, -r.vafter))} short` : `, ${hm(r.vafter)} vac left`;
+  const rest = none ? `${hm(r.none)} short` : vac ? `${hm(r.vac)} from vacation${vTxt}` : "";
   const txt = dry ? `bank empty${rest ? `, ${rest}` : ""}` : `${hm(r.after)} left`;
   const tip = [`Sick bank after this trip: ${dh(r.before)} before, ${dh(r.after)} left (${hm(r.after)}), on the ${pdl(r.debit)} advice (the month's true-up; PWA 12.B.1).`,
     none ? `${hm(r.none)} of this trip's credit is past the bank with no vacation approval on file.` : vac ? `${hm(r.vac)} of this trip's credit is paid from vacation (${vacBy}).` : "",
-    w && !w.unk && Math.abs(w.after - r.after) > 0.005 ? `This counts the sick bank accrual expected before then (PWA 12.A.1); if none posts: ${dh(w.after)} left${w.none > 0.005 ? `, ${hm(w.none)} short` : w.vac > 0.005 ? `, ${hm(w.vac)} from vacation` : ""}.` : ""].filter(Boolean).join("\n");
-  return { txt, cls: none ? " out" : dry ? " vac2" : "", tip };
+    vk ? `Vacation after this trip: ${dh(r.vbefore)} before, ${dh(r.vafter)} left (the advice's Vacation and Banked Vacation lines together, less the vacation each earlier sick trip used; VAC days you take and next year's vacation are not counted in it).` : "",
+    w && !w.unk && Math.abs(w.after - r.after) > 0.005 ? `This counts the sick bank accrual expected before then (PWA 12.A.1); if none posts: ${dh(w.after)} left${w.none > 0.005 ? `, ${hm(w.none)} short` : w.vac > 0.005 ? `, ${hm(w.vac)} from vacation${w.vafter != null ? ` (${dh(w.vafter)} vacation left)` : ""}` : ""}.` : ""].filter(Boolean).join("\n");
+  return { txt, cls: none || vOut ? " out" : dry ? " vac2" : "", tip };
 };
 // FW-0072 (Ryan, Nov 19): a pilot's pay stub (PDF) read in his browser to set his tax rates. Nothing leaves the device
 // and nothing of the stub is kept: the file's bytes and text live in this function's locals only, and the caller keeps

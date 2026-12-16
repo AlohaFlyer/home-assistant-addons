@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.8
+
+Ryan (Dec 16, 2026): "When the trips end up getting paid out of vacation, when sick runs out, you can also countdown
+the vacation just the same way". The schedule card only; no FLICA, portal contract, option or Watcher change.
+
+- A SICK line that vacation pays (the sick bank out, the Chief Pilot's approval on file) now also shows the vacation
+  left after that trip: "bank empty, 3:09 from vacation, 195:11 vac left". It counts down in date order from the pay
+  model's leave figures, the advice's Vacation and Banked Vacation lines together (leave.vac + leave.banked_vac), less
+  the vacation each earlier sick trip used. A trip that would take more than is left reads "vacation 4:00 short" (red).
+- The tooltip gives the vacation before and after in decimal hours, and says what the count leaves out: VAC days on the
+  schedule and next year's vacation. With neither line on file the line stays as in 1.8.7.
+- fwSickLedger rows carry vbefore and vafter (and the ledger vleft); display only, admin only, no total changes.
+
 ## 1.8.7
 
 Ryan (Dec 16, 2026): "When you mark something down as paid with sick bank, can you also do the math and show how much
