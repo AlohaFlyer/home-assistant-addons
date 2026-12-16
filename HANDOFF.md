@@ -1,7 +1,14 @@
-# HANDOFF: Flight Watcher (refreshed 2026-12-14: 1.8.4 live; 1.8.5 in its PR; the Nov 18 state below)
+# HANDOFF: Flight Watcher (refreshed 2026-12-15: 1.8.5 live; 1.8.6 in its PR; the Nov 18 state below)
 
-**Dec 14: 1.8.4 is live on Pako HI (installed Nov 25); 1.8.5 waits in its PR for Ryan's merge yes, then his update
-yes.** 1.8.4 holds 1.8.2 (the pot, Reserve Grid and requests follow the bid month; the schedule's other months kept
+**Dec 15: 1.8.5 is live on Pako HI (merged and installed Dec 14 on Ryan's yeses, PR #150). 1.8.6 waits in its PR for
+Ryan's merge yes, then his update yes.** 1.8.6 (CHANGELOG 1.8.6, Ryan's pay audit request, Dec 15): each SICK block on
+the schedule card shows the trip it replaced and its credit (from the stored versions), and where its pay comes from:
+the sick bank, then vacation once the Chief Pilot approved it (pay model attribute `leave`: as_of, sick, acc_sick,
+vac_ok, plus banked_vac and vac for reference); a Sick item in the totals; the true-up check's tooltip; 2027 checks use
+the IRS Pub 15-T (2027) tables. Display only: FLICA's month credit already holds the sick credit (Other prices it).
+The pay model task must keep `leave` current from each advice (Sick, Banked Vacation and Vacation lines).
+
+**Dec 14 (kept for history): 1.8.4 was live on Pako HI (installed Nov 25); 1.8.5 waited in its PR.** 1.8.4 holds 1.8.2 (the pot, Reserve Grid and requests follow the bid month; the schedule's other months kept
 fresh; the refresh button) and 1.8.3 / 1.8.4. Live check of 1.8.2 on 1.8.4 (Dec 13, read only, a six-lens workflow and a
 critic): the card files equal git (20 of 20), the app log has no error, the Dec 2 roll-over was clean (the month reset
 automation fired at 00:01 HST, both pots moved to 003.153 / 003.154, no alert flood), the Reserve Grid and Open have

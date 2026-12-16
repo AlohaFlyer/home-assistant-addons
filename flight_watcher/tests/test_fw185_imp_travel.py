@@ -24,13 +24,15 @@ RUN3 = ("const run=(P)=>{const Y={year:2026,ss_wages:180000,med_wages:198000,c41
         "const b=fwgCheck({date:'2026-12-22',gross:9123.45,eligible:9123.45,erBase:17124,meal:12.34,supp:500},Y,P);"
         "const c=fwgCheck({date:'2027-01-07',gross:7500,eligible:7500,erBase:0},Y,P); return {a,b,c,Y};};")
 KEYS = ("gross", "erCash", "T", "fed", "ss", "med", "addl", "def", "pre", "aft", "net", "toChk")
-# the three checks as the engine before 1.8.5 (b9e27e7) gave them for RICH in RUN3 (worked by running it)
+# the three checks as the engine before 1.8.5 (b9e27e7) gave them for RICH in RUN3 (worked by running it). 1.8.6: the
+# January check (2027 on a tax_year 2026 model) takes the published 2027 single table (FWG_LIMITS[2027].tables, IRS
+# Pub 15-T 2027) in place of RICH's own: T 6,800 x 24 = 163,200 -> (18,549 + 37,475 x 24%) / 24 = 1,147.63 federal
 BEFORE = {"a": dict(gross=8000.55, erCash=0, T=7260.51, fed=1567.52, ss=279, med=114.56, addl=53.1, def_=640.04,
                     pre=105, aft=50, net=5191.33, toChk=4891.33),
           "b": dict(gross=11061.97, erCash=1938.52, T=10219.75, fed=2267.74, ss=0, med=158.77, addl=98.55, def_=729.88,
                     pre=105, aft=50, net=7652.03, toChk=7352.03),
-          "c": dict(gross=7500, erCash=0, T=6800, fed=1457, ss=458.8, med=107.3, addl=0, def_=600, pre=105, aft=50,
-                    net=4721.9, toChk=4421.9)}
+          "c": dict(gross=7500, erCash=0, T=6800, fed=1147.63, ss=458.8, med=107.3, addl=0, def_=600, pre=105, aft=50,
+                    net=5031.27, toChk=4731.27)}
 
 
 def _check(model, g, ytd):

@@ -1,0 +1,215 @@
+"""1.8.6 (Ryan, Dec 15, 2026): sick leave on the schedule card and the 2027 federal tables.
+
+Out sick for a trip on his line, a Bid Run pilot is Paid and Credited the trip's credit (PWA 12.B.6.a, 12.C.4.b) and
+his sick bank is debited it; once the bank is out, vacation pays the rest on the Chief Pilot's approval. FLICA keeps
+the trip's credit in its month credit (Other prices it), so pay is the same: the card shows each SICK block's original
+trip and credit (from the stored versions) and where its pay comes from (the pay model's leave), never adding it to a
+total twice. A check in 2027 uses the IRS Pub 15-T (2027) Percentage Method tables. Synthetic data only (made-up trips,
+hours and money)."""
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from test_paychecks_card import SRC, _run
+from test_release_a_schedule_card import _read, _render
+
+
+def _sick_src():
+    lines = [ln for ln in SRC.split("\n") if ln.startswith(("const hrs = ", "const FWG_ISO = ", "const fwgDay = "))]
+    a = SRC.index("const FWS_ACC = ")
+    b = SRC.index("return { rows, debits, left: bank };", a)
+    b = SRC.index("\n};\n", b) + 4
+    return "\n".join(lines) + "\n" + SRC[a:b]
+
+
+def _js(js):
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    out = subprocess.run(["node", "-e", _sick_src() + js], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_paydays_move_off_the_weekend_to_the_friday_before():
+    r = _js("console.log(JSON.stringify([fwsPay(2026,10,22), fwsPay(2027,0,22), fwsPay(2027,1,7), fwsPay(2026,11,7),"
+            " fwsPay(2026,12,7)]))")
+    assert r == ["2026-11-20", "2027-01-22", "2027-02-05", "2026-12-07", "2027-01-07"]
+
+
+def _v(ver, items, trips):
+    return {"ver": ver, "items": [dict(trip=t, start=s, end=e) for t, s, e in items],
+            "trips": {k: {"credit": c} for k, c in trips.items()}}
+
+
+VERS = [
+    _v("3.001", [("X1001", "2027-03-03", "2027-03-05"), ("X1002", "2027-03-10", "2027-03-11"),
+                 ("X1003", "2027-03-20", "2027-03-21")],
+       {"X1001|2027-03-03": "15:00", "X1002|2027-03-10": "12:30", "X1003|2027-03-20": "10:00"}),
+    # X1002's days go empty, then SICK: the empty days keep it; X1003 gives way to VAC first: that clears it
+    _v("3.002", [("X1001", "2027-03-03", "2027-03-05"), ("VAC", "2027-03-20", "2027-03-21")],
+       {"X1001|2027-03-03": "15:00"}),
+    _v("3.003", [("SICK", "2027-03-03", "2027-03-04"), ("SICK", "2027-03-10", "2027-03-11"),
+                 ("SICK", "2027-03-20", "2027-03-21")], {}),
+]
+MON = {"items": VERS[-1]["items"]}
+
+
+def test_sick_blocks_find_the_trip_each_replaced_and_its_credit():
+    r = _js("const V=%s, M=%s; console.log(JSON.stringify(fwSickBlocks(M, V, (d) => d >= '2027-03-01')))"
+            % (json.dumps(VERS), json.dumps(MON)))
+    assert [(b["start"], b["end"], b["h"]) for b in r] == [
+        ("2027-03-03", "2027-03-04", 15.0), ("2027-03-10", "2027-03-11", 12.5), ("2027-03-20", "2027-03-21", None)]
+    assert [[(o["trip"], o["start"], o["h"], o["ver"]) for o in b["orig"]] for b in r] == [
+        [("X1001", "2027-03-03", 15.0, "3.002")], [("X1002", "2027-03-10", 12.5, "3.001")], []]
+    # a day outside the bid period is no part of a block; a month with no SICK has none
+    r2 = _js("const V=%s, M=%s; console.log(JSON.stringify([fwSickBlocks(M, V, (d) => d !== '2027-03-03')[0].days,"
+             " fwSickBlocks({items: []}, V, () => true)]))" % (json.dumps(VERS), json.dumps(MON)))
+    assert r2 == [["2027-03-04"], []]
+
+
+def test_a_trip_split_across_two_sick_blocks_counts_once():
+    v = [_v("4.001", [("X2001", "2027-04-05", "2027-04-08")], {"X2001|2027-04-05": "20:00"}),
+         _v("4.002", [("SICK", "2027-04-05", "2027-04-06"), ("SICK", "2027-04-07", "2027-04-08")], {})]
+    r = _js("const V=%s; console.log(JSON.stringify(fwSickBlocks({items: V[1].items}, V, () => true)))" % json.dumps(v))
+    assert [b["h"] for b in r] == [20.0, None] and r[1]["orig"] == []
+
+
+LEAVE = {"as_of": "2027-03-07", "sick": 4.0, "acc_sick": 0, "vac_ok": "2027-03-01"}
+MONTHS = [{"key": "2027-02", "sick": False, "blocks": []},
+          {"key": "2027-03", "sick": True, "blocks": [{"id": "a", "h": 6.0}, {"id": "b", "h": 12.5}]}]
+
+
+def _ledger(leave, months=MONTHS, pend=True):
+    return _js("console.log(JSON.stringify(fwSickLedger(%s, %s, %s)))"
+               % (json.dumps(leave), json.dumps(months), "true" if pend else "false"))
+
+
+def test_the_bank_pays_first_then_approved_vacation():
+    r = _ledger(LEAVE)
+    # February: debited Mar 22 (nothing), its 7.50 accrual posts Apr 7; March is debited Apr 22: bank 4 + 7.5 = 11.5
+    d = r["debits"]["2027-03"]
+    assert d["date"] == "2027-04-22" and d["before"] == 11.5 and d["acc"] == [{"key": "2027-02", "h": 7.5, "date": "2027-04-07"}]
+    assert r["rows"]["a"] == {"sick": 6.0, "vac": 0, "none": 0, "before": 11.5, "after": 5.5, "debit": "2027-04-22"}
+    assert r["rows"]["b"] == {"sick": 5.5, "vac": 7.0, "none": 0, "before": 5.5, "after": 0, "debit": "2027-04-22"}
+    assert (d["sick"], d["vac"], d["none"], d["after"]) == (11.5, 7.0, 0, 0)
+    # March had a sick call: its accrual is acc_sick (0 by default, PWA 12.A.1.b), posting May 7
+    assert r["left"] == 0
+
+
+def test_the_worst_case_counts_no_accrual_and_no_approval_leaves_it_uncovered():
+    w = _ledger(LEAVE, pend=False)["debits"]["2027-03"]
+    assert (w["before"], w["sick"], w["vac"]) == (4.0, 4.0, 14.5)
+    n = _ledger(dict(LEAVE, vac_ok=""))["debits"]["2027-03"]
+    assert (n["sick"], n["vac"], n["none"]) == (11.5, 0, 7.0)
+    # an accrual or debit on or before the advice date is already in its figure
+    s = _ledger(dict(LEAVE, as_of="2027-04-07"))["debits"]["2027-03"]
+    assert s["before"] == 4.0 and s["acc"] == []
+    # a month with a sick call earns acc_sick, one without 7.50 (PWA 12.A.1.a)
+    m = [dict(MONTHS[0], sick=True), MONTHS[1]]
+    assert _ledger(dict(LEAVE, acc_sick=5.65), m)["debits"]["2027-03"]["before"] == 9.65
+    assert _ledger({"as_of": "", "sick": 1}) is None and _ledger({"as_of": "2027-03-07", "sick": "x"}) is None
+
+
+def test_2027_checks_use_the_published_2027_tables_and_2026_keeps_the_model():
+    # Pub 15-T (2027) annual MFJ with the Step 2 box: over 68,625 -> 5,987 + 22%. Semimonthly 5,000.00 = 120,000 a
+    # year: (5,987 + 51,375 x 22%) / 24 = 720.40. The same wage in 2026 keeps the pay model's own (made-up 10%) table
+    P = {"tables": {"married_checkbox": [[0, 0, 0.10]], "single": [[0, 0, 0.10]]}, "w4": "married_checkbox",
+         "ss_base": 184500, "addl_med_at": 200000, "cap_402g": 24500, "cap_415c": 72000, "tax_year": 2026}
+    js = ("const P=%s; const y=()=>({year:2026,ss_wages:0,med_wages:0,c415:0,ee401:0});"
+          "console.log(JSON.stringify([fwgCheck({date:'2026-12-22',gross:5000,eligible:5000,erBase:0},y(),P).fed,"
+          "fwgCheck({date:'2027-01-22',gross:5000,eligible:5000,erBase:0},y(),P).fed,"
+          "fwgCheck({date:'2027-01-22',gross:5000,eligible:5000,erBase:0},y(),{...P,w4:'single'}).fed,"
+          "fwgCheck({date:'2027-01-22',gross:5000,eligible:5000,erBase:0},y(),{...P,tax_year:2027}).fed]))")
+    r = _run(js % json.dumps(P))
+    # single standard (line 1g 8,600 folded in): 120,000 is over 68,625 -> (5,987 + 51,375 x 22%) / 24 as well
+    assert r == [500.0, 720.4, 720.4, 500.0]
+    for t in ("married", "married_checkbox", "single", "single_checkbox"):
+        assert '%s: [[0, 0, 0], [' % t in SRC[SRC.index("const FWG_TAB_2027"):SRC.index("const FWG_LIMITS")]
+
+
+# ------------------------------------------------------------------------------------------------ the card
+SICK_JS = """async (h) => { const c = document.createElement('flight-watcher-schedule-card');
+  c.setConfig({}); document.body.appendChild(c);
+  c.hass = {states: h, user: {is_owner: true}, callService: async () => {}};
+  await new Promise((ok) => setTimeout(ok, 50));
+  const r = c.shadowRoot, out = {chk: {}, thrs: {}, tags: []};
+  r.querySelectorAll('.tchk .ti').forEach((x) => { const k = x.querySelector('.k'), v = x.querySelector('[title]');
+    if (k && v) out.chk[k.textContent] = v.title; });
+  r.querySelectorAll('.thrs .ti').forEach((x) => { const k = x.querySelector('.k'), v = x.querySelector('[title]');
+    if (k) out.thrs[k.textContent] = {txt: x.textContent, tip: v ? v.title : ''}; });
+  r.querySelectorAll('tr[data-d] .tag.sk').forEach((t) => { const tr = t.closest('tr');
+    out.tags.push({d: tr.dataset.d, tag: t.textContent, cls: t.className, tip: t.title,
+                   pay: (tr.querySelector('.tot1') || {}).textContent}); });
+  const tp = [...r.querySelectorAll('.tpay .ti')].find((x) => x.textContent.includes('Pay-Gross'));
+  out.gross = tp ? tp.textContent : '';
+  out.text = r.textContent; c.remove(); return out; }"""
+
+
+def _sick_states(role="admin", leave=None):
+    s = _read()
+    days = [[f"2026-11-{d:02d}", "", ""] for d in range(1, 31)]
+    days[2], days[3] = ["2026-11-03", "SICK", ""], ["2026-11-04", "SICK", ""]
+    items = [{"trip": "SICK", "start": "2026-11-03", "end": "2026-11-04", "lay": ""}]
+    s["sensor.flight_watcher_schedule"]["attributes"]["months"]["2026-11"] = {
+        "items": items, "days": days, "totals": {"credit": "12:00"}, "updated": "Nov 9, 2026"}
+    old = {"ver": "11.001", "award": True, "items": [{"trip": "H9101", "start": "2026-11-03", "end": "2026-11-04"}],
+           "days": [], "totals": {"credit": "12:00"}, "trips": {"H9101|2026-11-03": {"credit": "12:00"}}}
+    new = {"ver": "11.002", "items": items, "days": days, "totals": {"credit": "12:00"}, "trips": {}}
+    s["sensor.flight_watcher_schedule_versions"]["attributes"]["months"] = {"2026-11": {"count": 2, "versions": [old, new]}}
+    s["sensor.flight_watcher_state"]["attributes"]["role"] = role
+    if role == "admin":
+        a = {"last_stub": "2026-11-06", "tax_year": 2026, "w4": "single", "tables": {"single": [[0, 0, 0.10]]},
+             "ss_base": 184500, "addl_med_at": 200000, "cap_415c": 72000, "cap_402g": 24500, "allot": 300.0,
+             "ytd": {"year": 2026, "ss_wages": 100000.0, "med_wages": 100000.0, "c415": 0, "ee401": 0}, "paid": {}}
+        if leave:
+            a["leave"] = leave
+        s["sensor.flight_watcher_pay_model"] = {"state": "2026-11-06", "last_updated": "a", "attributes": a}
+    return s
+
+
+LV = {"as_of": "2026-11-06", "sick": 2.0, "banked_vac": 1.0, "vac": 2.0, "acc_sick": 0, "vac_ok": "2026-11-05"}
+
+
+def test_the_card_shows_each_sick_blocks_trip_and_where_its_pay_comes_from():
+    got = _render([("ledger", SICK_JS, _sick_states(leave=LV)), ("none", SICK_JS, _sick_states()),
+                   ("noapp", SICK_JS, _sick_states(leave=dict(LV, vac_ok=""))),
+                   ("pilot", SICK_JS, _sick_states(role="pilot"))])
+    g = got["ledger"]
+    # October's 7.50 accrual posts Dec 7 (the advice is Nov 6): bank 9.50 on Dec 22 pays 9:30, vacation 2:30
+    assert [(t["d"], t["tag"]) for t in g["tags"]] == [("2026-11-03", "sick+vac")] and "vac2" in g["tags"][0]["cls"]
+    tip = g["tags"][0]["tip"]
+    assert "replaces H9101 Nov 3 (12:00, version 11.001)" in tip and "PWA 12.B.6.a" in tip and "12.C.4.b" in tip
+    assert "sick bank 9:30 (9.50 h to 0.00 h), vacation 2:30 (the Chief Pilot's approval of Nov 5, 2026)" in tip
+    assert "on the Dec 22, 2026 advice" in tip and "If no accrual posts before then: sick bank 2:00, vacation 10:00." in tip
+    sk = g["thrs"]["Sick"]
+    assert "12:00" in sk["txt"] and "bank 9:30 + vac 2:30" in sk["txt"]
+    assert "Sick bank on the Nov 6, 2026 advice 2.00 h; +7.50 h October accrual expected Dec 7, 2026 (PWA 12.A.1.a)." in sk["tip"]
+    assert "FLICA's Other credit 12:00 matches" in sk["tip"] and "Feb 22, 2027 (PWA 6.D.1)" in sk["tip"]
+    assert "The bank is out: further sick is paid from vacation (the Chief Pilot's approval of Nov 5, 2026)." in sk["tip"]
+    assert ("November sick 12:00 at the original trips' credit is in this check (PWA 12.B.6.a): sick bank 9:30"
+            " (9.50 h to 0.00 h), vacation 2:30") in g["chk"]["Dec 22"]
+    assert "sick" not in g["chk"]["Dec 7"].lower()
+    # display only: Pay-Gross is the same with or without the ledger (Other already prices the 12:00)
+    n = got["none"]
+    assert g["gross"] and g["gross"] == n["gross"] and g["thrs"]["Other"]["txt"] == n["thrs"]["Other"]["txt"]
+    assert g["tags"][0]["pay"] == n["tags"][0]["pay"] and g["tags"][0]["pay"].startswith("$")
+    assert n["tags"][0]["tag"] == "sick" and "orig. credit" in n["thrs"]["Sick"]["txt"]
+    assert "Sick bank not on file (pay model leave)" in n["thrs"]["Sick"]["tip"] and "sick" not in n["chk"]["Dec 22"].lower()
+    # no vacation approval: the rest is shown as not covered
+    a = got["noapp"]
+    assert a["tags"][0]["tag"] == "bank out" and " out" in a["tags"][0]["cls"]
+    assert "2:30 past the bank with no vacation approval on file" in a["chk"]["Dec 22"]
+    # a pilot's card: the trip and its credit, no bank (the pay model is the admin's)
+    p = got["pilot"]
+    assert p["tags"][0]["tag"] == "sick" and "orig. credit" in p["thrs"]["Sick"]["txt"]
+    assert "Sick bank" not in p["text"] and "Sick bank not on file" not in p["thrs"]["Sick"]["tip"]
+
+
+def test_source_marks_the_ledger_display_only():
+    assert "Inside Other: never counted twice in Credit, Pay-Gross or the checks." in SRC
+    a = SRC.index("const skTot = (() => {")
+    assert "sum.gross" not in SRC[a:SRC.index("})();", a)]
+    assert "...(skTip[di] || [])," in SRC
+    assert chr(0x2014) not in SRC[SRC.index("const FWS_ACC = "):SRC.index("const fwpMd5 = ")]

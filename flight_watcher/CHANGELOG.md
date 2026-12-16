@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.8.6
+
+Ryan's pay audit request (Dec 15, 2026): sick leave paid at the original trips' credit, from the sick bank and then
+from vacation once the Chief Pilot has approved that, and accurate January paycheck forecasts. The schedule card only;
+no Watcher, FLICA, portal contract or option change.
+
+### The sick bank on the schedule card
+
+- Each SICK block on the live month shows the trip it replaced and that trip's credit, found in the stored schedule
+  versions (the pairing the versions last showed on those days before they turned SICK; a code such as VAC in between
+  clears it). Its first day carries the credit, its pay at the month's rate, and a tag: sick bank, sick+vac, vacation,
+  or bank out. The tooltip cites PWA 12.B.6.a (paid and credited what the trip would have paid), 12.C.4.b (the rest of
+  the Flight Grouping) and 12.B.1.
+- A new Sick item in the hours totals: the bid period's sick at the original trips' credit, checked against FLICA's
+  Other credit, with the sick bank and vacation hours that pay it.
+- Where the pay comes from: the pay model's new optional leave attribute (as_of: the advice date, sick: the sick bank
+  on it, acc_sick: a sick month's accrual, default 0, vac_ok: the date the Chief Pilot approved vacation for sick).
+  A month's sick comes off on its true-up (the 22nd of the next month); a month's accrual (7.50 h, PWA 12.A.1.a) posts
+  on the first advance after that, both only when after as_of. The bank pays first; the rest is vacation with an
+  approval on file, else shown as not covered. The tooltip also gives the worst case (no accrual posting in time),
+  what is left in the bank, and that vacation used for sick lowers the unused vacation paid on Feb 22 (PWA 6.D.1).
+- The true-up check's tooltip says how much sick it pays and from which bank.
+- Display only: FLICA's month credit already holds the sick credit, and Other prices it into Credit, Pay-Gross and the
+  checks; nothing is added twice. A pilot's card (no pay model) shows the trips and their credit, not the bank.
+
+### January paychecks: the 2027 federal tables
+
+- A check in 2027 now uses the IRS Publication 15-T (2027) Percentage Method tables for automated payroll (annual,
+  Worksheet 1A; line 1g folded in as the pay model does) with the 2027 limits, instead of the pay model's 2026 tables.
+  The check tooltip says so. Until 1.8.6 a 2027 check withheld by the 2026 tables.
+- tests/test_fw185_imp_travel.py: its January check (a 2027 check on a 2026 pay model) now takes the 2027 table, so its
+  pinned federal and net figures changed; nothing else in it.
+
 ## 1.8.5
 
 Fixes from the live check of 1.8.2 on Pako (Dec 13, 2026), Ryan's pay forecast request (Dec 13) and the close-in

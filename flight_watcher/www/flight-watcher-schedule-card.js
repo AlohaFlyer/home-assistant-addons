@@ -169,7 +169,18 @@ const fwgWh = (T, w4, P) => {
 // g: {date, gross, eligible (401(k) base), erBase (employer base), meal (non-taxable meal pay), supp}; ytd is updated
 // 1.8.3 (Ryan, Nov 24): each tax year's limits. The pay model's own (from the stubs) hold for its tax_year; a check in a
 // later year uses that year's announced figures: SSA wage base (Oct 14 2026), IRS Notice 2026-66 (Nov 12 2026)
-const FWG_LIMITS = { 2026: { ss_base: 184500, cap_402g: 24500, cap_415c: 72000 }, 2027: { ss_base: 192300, cap_402g: 25500, cap_415c: 75000 } };
+// 1.8.6 (Ryan, Dec 15, 2026: make the January checks accurate): a year's federal tables, IRS Publication 15-T (2027),
+// Dec 8, 2026, the annual Percentage Method tables for automated payroll systems (Worksheet 1A). Rows [A, C, D] as the
+// pay model keeps them: with line 1g folded in (MFJ standard +12,900, the others standard +8,600; a Step 2 checkbox
+// table has 1g = 0), so the annual wage (T x 24) goes in as it is. married = MFJ standard, married_checkbox = MFJ with
+// the W-4 Step 2 box checked, single = Single or MFS standard, single_checkbox = Single or MFS with the box checked.
+const FWG_TAB_2027 = {
+  married: [[0, 0, 0], [33200, 0, 0.10], [58800, 2560, 0.12], [137250, 11974, 0.22], [251450, 37098, 0.24], [449850, 84714, 0.32], [562300, 120698, 0.35], [826850, 213290.5, 0.37]],
+  married_checkbox: [[0, 0, 0], [16600, 0, 0.10], [29400, 1280, 0.12], [68625, 5987, 0.22], [125725, 18549, 0.24], [224925, 42357, 0.32], [281150, 60349, 0.35], [413425, 106645.25, 0.37]],
+  single: [[0, 0, 0], [16600, 0, 0.10], [29400, 1280, 0.12], [68625, 5987, 0.22], [125725, 18549, 0.24], [224925, 42357, 0.32], [281150, 60349, 0.35], [677975, 199237.75, 0.37]],
+  single_checkbox: [[0, 0, 0], [8300, 0, 0.10], [14700, 640, 0.12], [34313, 2993.5, 0.22], [62863, 9274.5, 0.24], [112463, 21178.5, 0.32], [140575, 30174.5, 0.35], [338988, 99618.88, 0.37]],
+};
+const FWG_LIMITS = { 2026: { ss_base: 184500, cap_402g: 24500, cap_415c: 72000 }, 2027: { ss_base: 192300, cap_402g: 25500, cap_415c: 75000, tables: FWG_TAB_2027 } };
 // 1.8.5 (p): Ryan, Dec 13: the Dec 7 advance came in under the forecast net. Its earnings line "Imp Travel" (the
 // prior month's imputed travel) is federal taxable and Social Security / Medicare wages but never paid in cash. The pay
 // model's imp_travel (dollars, the last advice's line as the next one's estimate) rides on imp_travel_day (7 or 22,
@@ -215,6 +226,96 @@ const fwgCheck = (g, ytd, P0) => {
   const net = fwgR2(gross - fed - ss - med - addl - def - pre - aft);
   return { date: g.date, gross, erCash, T, fed, ss, med, addl, def, pre, aft, net, toChk: fwgR2(net - (P.allot || 0)),
     imp, mw, cal };  // 1.8.5 (p): imp, the Medicare wages and the federal factor used (null: none)
+};
+// 1.8.6 (Ryan, Dec 15, 2026): sick leave. Out sick for a trip on his line, a Bid Run pilot is Paid and Credited what
+// the trip would have paid, for the rest of the Flight Grouping, and his sick bank is debited that credit (PWA
+// 12.B.6.a, 12.C.4.b; 12.B.1: pay hours at the current rate). FLICA keeps the original trip's credit in its month
+// credit when SICK replaces the trip (the month credit stays level across the swap), so pay is the same; what this
+// adds is where it comes from: the sick bank first, then, once the bank is out, vacation, when the Chief Pilot has
+// approved that (pay model leave.vac_ok, the approval's date). The sick bank is HAL's pay advice figure (pay model
+// leave). From the 2026 advices: a month's sick hours come off on that month's true-up (the 22nd of the next month,
+// the advice that pays them); a month's accrual (PWA 12.A.1: 7.50 h with no sick call, else 5.65, or 0 while the
+// pilot group's paid sick runs over 5.5%; leave.acc_sick, default 0) has come 1 to 12 weeks after the month, lately
+// on the first advance after the month's true-up, the date used here.
+const FWS_ACC = 7.5;  // PWA 12.A.1.a
+const fwsDays = (a, b) => { const o = []; if (!FWG_ISO.test(a || "") || !FWG_ISO.test(b || "")) return o; for (let d = a; d <= b && o.length < 62; d = fwgDay(d, 1)) o.push(d); return o; };
+// a payday: the 7th or 22nd of a month (0-based mm0, any year roll), on a weekend the Friday before (PWA 2.A.56.b)
+const fwsPay = (yy, mm0, dd) => { const t = new Date(Date.UTC(yy, mm0, dd)); const w = t.getUTCDay(); if (w === 6) t.setUTCDate(t.getUTCDate() - 1); if (w === 0) t.setUTCDate(t.getUTCDate() - 2); return t.toISOString().slice(0, 10); };
+// the SICK blocks of a month and the trip each one replaced. mon: the schedule month ({items}); vers: that month's stored
+// versions, oldest first ({ver, items, trips}); inP(d): the day is in the bid period. A SICK day's trip is the pairing
+// the versions last showed on it before the day turned SICK (a day left empty in between keeps it; a code such as VAC
+// in between clears it), its credit that version's trip record. Each trip counts once (the first block over it).
+// -> [{start, end, days, orig: [{trip, start, h, ver}], h (the credit; null: a trip or its credit not on file)}]
+const fwSickBlocks = (mon, vers, inP) => {
+  const isP = (t) => /^[A-Z]\d{4}/.test(t || "");
+  const blocks = ((mon && mon.items) || []).filter((it) => it && it.trip === "SICK" && FWG_ISO.test(it.start || ""))
+    .map((it) => ({ start: it.start, end: it.end || it.start, days: fwsDays(it.start, it.end || it.start).filter(inP) }))
+    .filter((b) => b.days.length).sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+  if (!blocks.length) return [];
+  const want = new Set(blocks.flatMap((b) => b.days)), last = {}, orig = {};
+  for (const v of vers || []) {
+    if (!v || !Array.isArray(v.items)) continue;
+    const cur = {};
+    for (const it of v.items) {
+      if (!it || !FWG_ISO.test(it.start || "")) continue;
+      for (const d of fwsDays(it.start, it.end || it.start)) {
+        if (!want.has(d)) continue;
+        if (it.trip === "SICK") cur[d] = "S";
+        else if (isP(it.trip)) { if (cur[d] !== "S") { const k = `${it.trip}|${it.start}`; cur[d] = { trip: it.trip, start: it.start, h: hrs(((v.trips || {})[k] || {}).credit), ver: v.ver || "" }; } }
+        else if (it.trip && cur[d] === undefined) cur[d] = "X";
+      }
+    }
+    for (const d of want) {
+      const c = cur[d];
+      if (c === "S") { if (last[d]) { orig[d] = last[d]; last[d] = null; } }
+      else if (c === "X") last[d] = null;
+      else if (c) last[d] = c;
+    }
+  }
+  const used = new Set();
+  return blocks.map((b) => {
+    const o = [];
+    for (const d of b.days) { const x = orig[d]; const k = x ? `${x.trip}|${x.start}` : ""; if (x && !used.has(k)) { used.add(k); o.push(x); } }
+    const h = o.length && o.every((x) => x.h != null) ? o.reduce((a, x) => a + x.h, 0) : null;
+    return { start: b.start, end: b.end, days: b.days, orig: o, h };
+  });
+};
+// where each month's sick hours are paid from. leave: {as_of (the advice date its figures are on), sick (the sick bank
+// on it), acc_sick (a month with a sick call: hours, default 0), vac_ok (the date vacation was approved to pay what
+// the bank cannot; "" none)}. months: [{key (YYYY-MM bid month), sick (any SICK day in it), blocks: [{id, h}]}], every
+// month the schedule shows, any order. pend: false counts no accrual still to post (the worst case). Each month's
+// sick comes off on its true-up (the 22nd of the next month) and its accrual posts on the 7th after that, both only
+// when after as_of (an earlier one is in the advice's figure). Blocks are paid in order: the sick bank while it lasts,
+// the rest vacation (approved) or not covered (no approval yet).
+// -> {rows: {id: {sick, vac, none, before, after, debit}}, debits: {key: {date, before, after, sick, vac, none, acc}}, left}
+const fwSickLedger = (leave, months, pend = true) => {
+  if (!leave || !FWG_ISO.test(leave.as_of || "") || !(+leave.sick >= 0)) return null;
+  const accS = +leave.acc_sick >= 0 ? +leave.acc_sick : 0, ok = FWG_ISO.test(leave.vac_ok || "");
+  const ev = [];
+  for (const mo of months || []) {
+    if (!/^\d{4}-\d{2}$/.test(mo.key || "")) continue;
+    const yy = +mo.key.slice(0, 4), mm0 = +mo.key.slice(5, 7) - 1;
+    const debit = fwsPay(yy, mm0 + 1, 22), post = fwsPay(yy, mm0 + 2, 7);
+    if (debit > leave.as_of) ev.push({ date: debit, o: 1, mo });
+    if (post > leave.as_of) ev.push({ date: pend ? post : "9999-12-31", o: 0, mo, h: mo.sick ? accS : FWS_ACC });
+  }
+  ev.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.o - b.o));
+  let bank = Math.round(+leave.sick * 100) / 100;
+  const rows = {}, debits = {}, acc = [];
+  for (const e of ev) {
+    if (!e.o) { bank += e.h; acc.push({ key: e.mo.key, h: e.h, date: e.date }); continue; }
+    const before = bank, d = { date: e.date, before, sick: 0, vac: 0, none: 0, acc: acc.slice() };
+    acc.length = 0;
+    for (const b of e.mo.blocks || []) {
+      const h = +b.h || 0, s = Math.min(Math.max(bank, 0), h), r = h - s, b0 = bank;
+      bank -= s;
+      rows[b.id] = { sick: s, vac: ok ? r : 0, none: ok ? 0 : r, before: b0, after: bank, debit: e.date };
+      d.sick += s; if (ok) d.vac += r; else d.none += r;
+    }
+    d.after = bank;
+    debits[e.mo.key] = d;
+  }
+  return { rows, debits, left: bank };
 };
 // FW-0072 (Ryan, Nov 19): a pilot's pay stub (PDF) read in his browser to set his tax rates. Nothing leaves the device
 // and nothing of the stub is kept: the file's bytes and text live in this function's locals only, and the caller keeps
@@ -2481,6 +2582,37 @@ class FlightWatcherScheduleCard extends HTMLElement {
         const end = o ? (o.rel ? this._d(o.rel) : o.it.end) : pst;
         for (let x = pst, n = 0; x && x <= end && n < 40; x = this._d(Date.parse(x + "T00:00:00Z") + 24 * H), n++) pdDays.add(x);
       }
+      // 1.8.6 (Ryan, Dec 15, 2026): sick leave. Each SICK block's original trip and credit (fwSickBlocks, from the stored
+      // versions) and where its pay comes from (fwSickLedger on the pay model's leave: the sick bank, then vacation on
+      // the Chief Pilot's approval). The live month only, and display only: FLICA's month credit already holds the sick
+      // credit, which Other prices into Credit, Pay-Gross and the checks, so nothing here is added to a total.
+      const PMa = admin ? (S["sensor.flight_watcher_pay_model"] || {}).attributes || null : null;
+      const lv = PMa && PMa.leave && typeof PMa.leave === "object" && FWG_ISO.test(PMa.leave.as_of || "") ? PMa.leave : null;
+      const perA = (st && st.attributes && st.attributes.periods) || {};
+      const inBpOf = (k) => { if (k === key) return inBp; const p = perA[k]; return p && FWG_ISO.test(p.start || "") && FWG_ISO.test(p.end || "") ? (d) => p.start <= d && d <= p.end : (d) => d.slice(0, 7) === k; };
+      const sickOf = (k) => k === key ? (!vsel && !awd0 ? fwSickBlocks(liveMon, vl, inBp) : []) : SM[k] ? fwSickBlocks(SM[k], (VS[k] || {}).versions || [], inBpOf(k)) : [];
+      const skB = sickOf(key), skFirst = {};
+      for (const b of skB) skFirst[b.days[0]] = b;  // a block's first day in the bid period carries its trip's credit
+      const dh = (v) => `${(Math.round(v * 100) / 100).toFixed(2)} h`, pdl = (iso) => `${mdy(iso)}, ${iso.slice(0, 4)}`;
+      const vacBy = lv && FWG_ISO.test(lv.vac_ok || "") ? `the Chief Pilot's approval of ${pdl(lv.vac_ok)}` : "";
+      let skL = null, skW = null;
+      if (skB.length && lv) {
+        const mAdd = (k, n) => new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7) - 1 + n, 1)).toISOString().slice(0, 7);
+        const lastK = [key, ...Object.keys(SM).filter((k) => /^\d{4}-\d{2}$/.test(k))].sort().pop();
+        const ms = [];  // every month with a debit or accrual after the advice; one not on file counts no sick
+        for (let k = mAdd(lv.as_of.slice(0, 7), -2), g = 0; k <= lastK && g < 24; k = mAdd(k, 1), g++) {
+          const bl = sickOf(k);
+          ms.push({ key: k, sick: bl.length > 0, blocks: bl.map((b) => ({ id: `${k}|${b.start}`, h: b.h })) });
+        }
+        skL = fwSickLedger(lv, ms, true); skW = fwSickLedger(lv, ms, false);
+      }
+      const skTip = {};  // a payday -> its sick lines (the check tooltips)
+      if (skL) for (const [k, dd] of Object.entries(skL.debits)) {
+        const all = dd.sick + dd.vac + dd.none;
+        if (all < 0.005) continue;
+        (skTip[dd.date] = skTip[dd.date] || []).push(`${MONTHS[+k.slice(5, 7) - 1]} sick ${hm(all)} at the original trips' credit is in this check (PWA 12.B.6.a): sick bank ${hm(dd.sick)} (${dh(dd.before)} to ${dh(dd.after)})`
+          + `${dd.vac > 0.005 ? `, vacation ${hm(dd.vac)} (${vacBy})` : ""}${dd.none > 0.005 ? `, ${hm(dd.none)} past the bank with no vacation approval on file` : ""}`);
+      }
       const rows = (mon.days || []).map(([d, trip, lay]) => {
         const dt = new Date(d + "T12:00:00"); const wk = dt.getDay() === 0 || dt.getDay() === 6;
         // 1.8.2 (C7): faded = outside the bid period the totals cover (bp: Dec 1 plain on November's page, faded on
@@ -2548,7 +2680,18 @@ class FlightWatcherScheduleCard extends HTMLElement {
           .concat(pa ? this._pwaLines(pa, F, hm, mdy) : [])
           .concat(gross != null && trip !== PAYP && isP(trip) ? [`Pay-Gross ${usd(total)}: credit pay ${usd(gross)}${roV || erV ? ` + override ${usd(roV + erV)}` : ""}${lodoV ? ` + LODO ${usd(lodoV)}` : ""}${rclV ? ` + recall ${usd(rclV)}` : ""}. Credit ${bcs[1]}${lodoD.length || rclV ? `; pay hours ${hm(cH + lodoD.length * 4 + rclH)} (LODO and recall are pay, not credit)` : ""}.${pa && pa.brk ? " Broken duty paid per ALPA DART 417120 (original duty protected, re-report its own duty period, PWA 4.C.3.a; LODO PWA 4.D.2.e)." : ""}`].concat(ctT.line ? [
             ctT.line + (ctT.ct && ctT.ct.projected ? ` [${ctT.ct.projected}]` : "") + (ctT.ok === false && ctT.ct ? `. Authoritative: CrewTrac ${ctT.ct.credit} credit / ${ctT.ct.block || "?"} block` : "")] : []) : []) : [];
-        const payT = lines.join("\n");
+        // 1.8.6: a sick block's first day: its trip's credit, that credit's pay and where it comes from (display only)
+        const skb = trip === "SICK" ? skFirst[d] || null : null;
+        const skr = skb && skL ? skL.rows[`${key}|${skb.start}`] || null : null, skw = skb && skW ? skW.rows[`${key}|${skb.start}`] || null : null;
+        const skNone = skr && skr.none > 0.005, skVac = skr && skr.vac > 0.005, skSick = skr && skr.sick > 0.005;
+        const skLbl = !skb ? "" : !skr ? "sick" : skNone ? "bank out" : skVac && skSick ? "sick+vac" : skVac ? "vacation" : "sick bank";
+        const skT = !skb ? "" : [`Sick ${mdy(skb.start)}${skb.end !== skb.start ? ` - ${mdy(skb.end)}` : ""}: replaces ${skb.orig.length ? skb.orig.map((x) => `${x.trip} ${mdy(x.start)} (${x.h != null ? hm(x.h) : "credit not on file"}${x.ver ? `, version ${x.ver}` : ""})`).join(" and ") : "no trip on file under these days"}.`,
+          skb.h != null ? `Paid and credited the trip's ${hm(skb.h)} (PWA 12.B.6.a; the rest of the Flight Grouping, 12.C.4.b): ${usd(skb.h * RATE)} at ${rateTxt}. Inside Other in the totals (FLICA's month credit holds it), never counted twice.` : "The trip's credit is not on file: Other in the totals holds FLICA's figure.",
+          skr ? `Paid from: ${[skSick ? `sick bank ${hm(skr.sick)} (${dh(skr.before)} to ${dh(skr.after)})` : "", skVac ? `vacation ${hm(skr.vac)} (${vacBy})` : "", skNone ? `${hm(skr.none)} past the bank with no vacation approval on file` : ""].filter(Boolean).join(", ")}, on the ${pdl(skr.debit)} advice (the month's true-up; PWA 12.B.1).` : "",
+          skr && skw && Math.abs(skw.vac + skw.none - skr.vac - skr.none) > 0.005 ? `If no accrual posts before then: sick bank ${hm(skw.sick)}, ${skw.vac > 0.005 ? `vacation ${hm(skw.vac)}` : `${hm(skw.none)} not covered`}.` : "",
+          !skr && !lv && admin ? "Sick bank not on file (pay model leave): the split between the sick bank and vacation is not shown." : ""].filter(Boolean).join("\n");
+        const skTag = skb ? ` <span class="tag sk${skNone ? " out" : skVac ? " vac2" : ""}" title="${this._esc(skT)}">${skLbl}</span>` : "";
+        const payT = skb ? skT : lines.join("\n");
         const erBtn = cH != null ? `<span class="er tag${erIs ? " on" : ""}" data-k="${this._esc(erK)}">Type-rated FO +15% ${erIs ? "ON, tap to turn off" : "off, tap to turn on (only if you flew the Extended Range type-rated FO seat, PWA 4.O.1.b; else FO/RO $3.00)"}</span>` +
           (pa ? ` <span class="rcl tag${fwRclOf(erOv, erK) ? " on" : ""}" data-k="${this._esc(erK)}">Recall ${fwRclOf(erOv, erK) ? "ON, tap to turn off" : "off, tap if this trip was a recall (200% pay, PWA 4.M.1.a)"}</span>` : "") : "";
         const fo = farOn[d] || null;
@@ -2557,7 +2700,7 @@ class FlightWatcherScheduleCard extends HTMLElement {
         const bx = tripSpan ? " bx" + (tripSpan.it.start === d ? " bxs" : "") + ((o => o.rel ? this._d(o.rel) : o.it.end)(tripSpan) === d ? " bxe" : "") : "";
         const lg = legalOn[d]; const lcell = lg ? `<span class="tag lgl" title="${this._esc([`Released ${lg.rel}`, `Legal to report ${lg.t} (11 h, PWA 10.E.1.a)`, `For a 12 h+ duty leaving 1400-0359: ${lg.t18} (18 h, PWA 10.E.1.b)`].join("\n"))}">${lg.t}</span>` : "";
         return `<tr data-d="${d}" class="${wk ? "wk" : ""}${noSchool ? " hol" : (this._hol(d) ? " hol2" : "")}${other ? " oth" : ""}${blocked.has(d) ? " blk" : ""}${trip === "VAC" ? " vac" : ""}${gb ? " gg" : (gc ? " gx" : "")}${r30.has(d) ? " r30" : ""}${bx}${pdDays.has(d) ? " pdh" : ""}"><td>${DOW[dt.getDay()]}</td><td class="n" title="${r30.has(d) ? this._esc(r30Notes[d]) : ""}">${d.slice(8)}</td>` +
-          `<td>${t}</td><td>${l}${rp}${rl}</td><td class="t${splitNote && trip !== PAYP ? " split" : ""}" title="${this._esc(splitNote)}">${this._esc(bcs[0])}</td><td class="t${splitNote && trip !== PAYP ? " split" : ""}${trip === PAYP ? " ppc" : ""}" title="${this._esc(splitNote)}">${this._esc(bcs[1])}${ppH != null && pp.est ? ' <span class="k">est</span>' : ""}</td><td class="t">${this._esc(bcs[2])}</td><td class="t tot1"><span class="pay${ctT.ok === false ? " ctbad" : ""}" data-info="${this._esc(payT)}" data-btn="${this._esc(erBtn)}" title="${this._esc(payT)}">${usd(total)}</span></td><td class="t" title="Pay-Gross less ${fed}% federal and ${stt}% state">${usd(net)}</td><td class="gr">${gcell}</td><td class="t far${fo && fo.bad30 ? " bad" : ""}${fo && fo.ok30 ? " ok30" : ""}${fo && fo.t30 === "&#8211;" ? " mid" : ""}" title="${fo ? this._esc(fo.t30t) : ""}">${fo ? fo.t30 : ""}</td><td class="t far${fo && fo.over ? " bad" : ""}" title="${fo ? this._esc(fo.bt) : ""}">${fo ? fo.b : ""}</td><td class="t far${fo && fo.rbad ? " bad" : ""}" title="${fo ? this._esc(fo.rt) : ""}">${fo ? fo.room : ""}</td><td class="lg">${lcell}</td><td class="o">${(opens[d] || []).join("<br>")}</td><td class="tg">${ideaBtn(d, trip)}</td></tr>`;
+          `<td>${t}</td><td>${l}${skTag}${rp}${rl}</td><td class="t${splitNote && trip !== PAYP ? " split" : ""}" title="${this._esc(splitNote)}">${this._esc(bcs[0])}</td><td class="t${splitNote && trip !== PAYP ? " split" : ""}${trip === PAYP ? " ppc" : ""}" title="${this._esc(splitNote)}">${this._esc(bcs[1])}${ppH != null && pp.est ? ' <span class="k">est</span>' : ""}${skb && skb.h != null ? `<span class="skc" title="${this._esc(skT)}">${hm(skb.h)}</span>` : ""}</td><td class="t">${this._esc(bcs[2])}</td><td class="t tot1"><span class="pay${ctT.ok === false ? " ctbad" : ""}${skb ? " skc" : ""}" data-info="${this._esc(payT)}" data-btn="${this._esc(skb ? "" : erBtn)}" title="${this._esc(payT)}">${skb && skb.h != null && !noYear ? usd(skb.h * RATE) : usd(total)}</span></td><td class="t" title="Pay-Gross less ${fed}% federal and ${stt}% state">${usd(net)}</td><td class="gr">${gcell}</td><td class="t far${fo && fo.bad30 ? " bad" : ""}${fo && fo.ok30 ? " ok30" : ""}${fo && fo.t30 === "&#8211;" ? " mid" : ""}" title="${fo ? this._esc(fo.t30t) : ""}">${fo ? fo.t30 : ""}</td><td class="t far${fo && fo.over ? " bad" : ""}" title="${fo ? this._esc(fo.bt) : ""}">${fo ? fo.b : ""}</td><td class="t far${fo && fo.rbad ? " bad" : ""}" title="${fo ? this._esc(fo.rt) : ""}">${fo ? fo.room : ""}</td><td class="lg">${lcell}</td><td class="o">${(opens[d] || []).join("<br>")}</td><td class="tg">${ideaBtn(d, trip)}</td></tr>`;
       }).join("");
       // FW-0080: the trips carried in (no row on this page) count their part flown in this bid period, as FLICA does
       const carryT = [];
@@ -2647,9 +2790,10 @@ class FlightWatcherScheduleCard extends HTMLElement {
             return this._esc([`${di}: ${r.what}.`, `Gross ${c2(r.gross)}${r.erCash ? ` (with ${c2(r.erCash)} ER 415(c) excess)` : ""}`,
               `Federal ${c2(r.fed)}, Social Security ${c2(r.ss)}, Medicare ${c2(fwgR2(r.med + r.addl))}`,
               ...fwgNotes(r, PM),  // 1.8.5 (p): imputed travel, the federal calibration (only when used)
+              ...(skTip[di] || []),  // 1.8.6: the sick hours this check pays and where they come from
               `401(k) ${c2(r.def)}, benefits ${c2(r.pre)}, after-tax deductions ${c2(r.aft)}`,
               `Net ${c2(r.net)}; to main checking after ${c2(+PM.allot || 0)} allotments ${c2(r.toChk)}`,
-              `Estimate from pay stubs through ${PM.last_stub}${+di.slice(0, 4) > yr ? `; ${yr} tax tables until ${di.slice(0, 4)}'s are loaded` : ""}.`].join("\n"));
+              `Estimate from pay stubs through ${PM.last_stub}${+di.slice(0, 4) > yr ? ((FWG_LIMITS[+di.slice(0, 4)] || {}).tables ? `; ${di.slice(0, 4)} federal tables (IRS Pub 15-T ${di.slice(0, 4)}) and limits` : `; ${yr} tax tables until ${di.slice(0, 4)}'s are loaded`) : ""}.`].join("\n"));
           };
           const val = (r) => r ? (r.paid != null ? r.paid : r.net) : null;
           const cell = (di) => { const r = out[di]; return r && val(r) != null ? `<span title="${tipOf(di, r)}">${usd(val(r))}</span>` : ""; };
@@ -2667,11 +2811,32 @@ class FlightWatcherScheduleCard extends HTMLElement {
           [lbl(d22), cell(g22, `${lbl(d22)} (${iso(d22)}): ${MONTHS[m]} true-up, Pay-Gross ${usd(sum.gross)} less the ${usd(adv(y, m))} advance paid on the 7th`)],
           [`${MONTHS[nm].slice(0, 3)} total`, cell(g7 + g22, `${MONTHS[nm]} paychecks together`)]]);
       })();
+      // 1.8.6: the bid period's sick at the original trips' credit and where it is paid from (display only: inside Other)
+      const skTot = (() => {
+        if (!skB.length) return "";
+        const known = skB.filter((b) => b.h != null), hS = known.reduce((a, b) => a + b.h, 0), unk = skB.length - known.length;
+        const oth = sum.oth || 0, codes = (sum.othCodes || []).filter((c) => c !== "SICK");
+        const dd = skL ? skL.debits[key] || null : null, dw = skW ? skW.debits[key] || null : null;
+        const accL = dd ? dd.acc.map((x) => `+${dh(x.h)} ${MONTHS[+x.key.slice(5, 7) - 1]} accrual expected ${pdl(x.date)} (PWA 12.A.1${x.h === FWS_ACC ? ".a" : ""})`) : [];
+        const tip = [`Sick this bid period: ${skB.length} block${skB.length > 1 ? "s" : ""}, ${hm(hS)} at the original trips' credit (PWA 12.B.6.a, 12.C.4.b)${unk ? `; ${unk} with the trip's credit not on file` : ""}.`,
+          ...skB.map((b) => `${mdy(b.start)}${b.end !== b.start ? ` - ${mdy(b.end)}` : ""}: ${b.orig.map((x) => `${x.trip} ${x.h != null ? hm(x.h) : "?"}`).join(" + ") || "no trip on file"}`),
+          oth > 0 ? (Math.abs(oth - hS) < 1 / 60 && !unk ? `${srcFl}'s Other credit ${hm(oth)} matches: pay is the same whichever bank pays it.` : `${srcFl}'s Other credit ${hm(oth)}${codes.length ? ` also holds ${codes.join(", ")}` : ""} (sick ${hm(hS)}).`) : "",
+          dd ? [`Sick bank on the ${pdl(lv.as_of)} advice ${dh(+lv.sick)}`, ...accL].join("; ") + "." : "",
+          dd ? `${MONTHS[m]}'s ${hm(dd.sick + dd.vac + dd.none)} comes off on the ${pdl(dd.date)} advice: sick bank ${hm(dd.sick)} (${dh(dd.before)} to ${dh(dd.after)})${dd.vac > 0.005 ? `, vacation ${hm(dd.vac)}` : ""}${dd.none > 0.005 ? `, ${hm(dd.none)} past the bank with no vacation approval on file` : ""}.` : "",
+          dd && dw && Math.abs(dw.vac + dw.none - dd.vac - dd.none) > 0.005 ? `If no accrual posts before then: sick bank ${hm(dw.sick)} (${dh(dw.before)} to ${dh(dw.after)}), ${dw.vac > 0.005 ? `vacation ${hm(dw.vac)}` : `${hm(dw.none)} not covered`}.` : "",
+          dd ? (dd.after > 0.005 ? `Next: ${hm(dd.after)} more sick from the bank, then ${vacBy ? `vacation (${vacBy})` : "no vacation approval on file"}.` : `The bank is out: further sick is paid from ${vacBy ? `vacation (${vacBy})` : "nothing on file (no vacation approval)"}.`) : "",
+          dd && (dd.vac > 0.005 || (dw && dw.vac > 0.005)) ? `Vacation used for sick lowers the unused vacation paid on Feb 22, ${y + 1} (PWA 6.D.1).` : "",
+          !lv && admin ? "Sick bank not on file (pay model leave): the split between the sick bank and vacation is not shown." : "",
+          "Inside Other: never counted twice in Credit, Pay-Gross or the checks."].filter(Boolean).join("\n");
+        const sub = dd ? `bank ${hm(dd.sick)}${dd.vac > 0.005 ? ` + vac ${hm(dd.vac)}` : ""}${dd.none > 0.005 ? ` + ${hm(dd.none)} out` : ""}` : "orig. credit";
+        return `<span class="ppt" title="${this._esc(tip)}">${hm(hS)} <span class="k">${sub}</span></span>`;
+      })();
       const cutT = sum.cut > 0.01 ? ` <span class="k" title="${this._esc(`FW counts ${hm(sum.cut)} less than FLICA: a delayed leg FLICA counted twice (PWA 2.A.15.a.1, 4.B.1). ${sum.cutT.join("; ")}. Tap the trip's Pay-Gross for the breakdown.`)}">PWA -${hm(sum.cut)}</span>` : "";
       const tot = tgrp("thrs", [["Credit", hm(crAll) + cutT + (sum.ppEst ? ` <span class="k" title="${this._esc(`Not checked: the PAYP estimate is ${srcFl}'s month credit less everything else counted, so Credit matches it by construction.`)}">est</span>` : chk(crAll, fCr))], ["CrewTrac", !admin ? "" : (() => { const c = fwCtMonth(ctSnap, key, hm(crAll), Date.now()); const bad = c.ok === false || sum.ctBad.length > 0;
           return c.line || sum.ctBad.length ? `<span class="${bad ? "bad" : "okc"}" title="${this._esc([c.line, sum.ctBad.length ? `Trips off CrewTrac (tap the Pay-Gross): ${sum.ctBad.join(", ")}` : ""].filter(Boolean).join("\n"))}">${c.ok === true && !sum.ctBad.length ? "&#10003;" : c.ok === null && !sum.ctBad.length ? this._esc(c.line.replace(/^CrewTrac /, "").replace(/\): .*$/, ")")) : `&#10007; ${sum.ctBad.length ? sum.ctBad.length + " trip" + (sum.ctBad.length > 1 ? "s" : "") : ""}${c.ok === false ? `${sum.ctBad.length ? ", " : ""}month ${this._esc(c.line.replace(/^.*off by /, "").replace(/ \(CrewTrac controls\)$/, ""))}` : ""}`}</span>` : ""; })()],
         ["Block", hm(sum.blk) + chk(sum.blk, fBlk)], ["Block Avail", `<span class="${bAv <= 0 ? "bad" : ""}" title="98:00 bid-month block cap (crew scheduling) minus FLICA's bid-period Block">${bAv < 0 ? "-" + hm(-bAv) : hm(bAv)}</span>`], ["Soft", hm(sum.soft)],
         ["Other", sum.oth ? `<span class="ppt" title="${this._esc(`${srcFl}'s month credit beyond the trips, vacation and PAYP the card counts: ${sum.othCodes.join(", ")}. Inside Credit, Pay-Gross, Pay-Net and the paychecks at $${RATE.toFixed(2)} an hour.`)}">${hm(sum.oth)} <span class="k">${this._esc(sum.othCodes.slice(0, 4).join(" "))}</span></span>` : ""],
+        ["Sick", skTot],
         ["Vacation", sum.vacDays ? `${hm(sum.vac)} <span class="k">(${sum.vacDays} d x ${hm(VAC_H)})</span>` : ""],
         // 1.7.20: pay with no credit (PWA 4.D.2.e LODO, the recall's extra 100%, 4.M.1.a): inside Pay-Gross, never in Credit
         ["LODO", sum.lodo ? `<span class="ppt" title="${this._esc(`Loss of Day Off: 4:00 pay, no credit, per day off lost (PWA 4.D.2.e). Inside Pay-Gross and the paychecks, not in Credit.`)}">${hm(sum.lodo)} <span class="k">pay only</span></span>` : ""],
@@ -2790,6 +2955,7 @@ class FlightWatcherScheduleCard extends HTMLElement {
       .set span{margin:0 8px;white-space:nowrap}.set select{font-size:11px;margin-left:3px}.set .r{margin-top:3px}
       @media (max-width:700px){.set select,.set input[type=file]{font-size:16px}}
       .lg{font-size:11px}.lgl{color:var(--fw-info,#1565c0);font-weight:600;cursor:help}
+      .sk{font-size:11px;color:var(--fw-info,#1565c0);font-weight:600}.sk.vac2{color:var(--fw-warn,#ef6c00)}.sk.out{color:var(--fw-err,#c62828)}.skc{cursor:help;color:var(--secondary-text-color)}
       .trip.tr{background:rgba(255,160,0,.28);border-radius:4px;padding:0 3px;color:var(--primary-text-color)}
       .trb{display:inline-block;font-size:19px;line-height:1;padding:0 6px;margin:-4px 0 -4px 2px;color:var(--secondary-text-color,#727272);cursor:pointer;vertical-align:middle;border-radius:5px}
       .trb.on{color:var(--fw-warn,#8a5300);background:rgba(255,160,0,.28)}
