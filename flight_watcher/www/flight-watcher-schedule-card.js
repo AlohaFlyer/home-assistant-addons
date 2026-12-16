@@ -266,11 +266,11 @@ const fwSickBlocks = (mon, vers, inP, bp, du, pre) => {
     .map((it) => ({ start: it.start, end: it.end || it.start, days: fwsDays(it.start, it.end || it.start).filter(inP) }))
     .filter((b) => b.days.length).sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   if (!blocks.length) return [];
-  const want = new Set(blocks.flatMap((b) => b.days)), last = {}, orig = {}, st = {}, lost = {};
+  const want = new Set(blocks.flatMap((b) => b.days)), last = {}, orig = {}, st = {}, lost = {}, xs = {};  // xs: a code's first day
   let vi = 0;
   for (const v of [...(vers || []), { ver: "", items: (mon && mon.items) || [], trips: {} }]) {
     if (!v || !Array.isArray(v.items)) continue;
-    const cur = {};
+    const cur = {}, cx = {};
     for (const it of v.items) {
       if (!it || !FWG_ISO.test(it.start || "")) continue;
       for (const d of fwsDays(it.start, it.end || it.start)) {
@@ -281,25 +281,29 @@ const fwSickBlocks = (mon, vers, inP, bp, du, pre) => {
             const k = `${it.trip}|${it.start}`, r = (v.trips || {})[k] || {};
             cur[d] = { trip: it.trip, start: it.start, end: FWG_ISO.test(it.end || "") ? it.end : it.start, h: hrs(r.credit), bl: hrs(r.blk), duties: r.duties, ver: v.ver || "" };
           }
-        } else if (it.trip && cur[d] === undefined) cur[d] = "X";
+        } else if (it.trip && cur[d] === undefined) { cur[d] = "X"; cx[d] = it.start; }
       }
     }
     for (const d of want) {
       const c = cur[d];
       if (c === "S") {
         if (last[d]) { orig[d] = last[d]; last[d] = null; delete lost[d]; }
-        else if (st[d] === "X" || (st[d] === undefined && vi === 0)) { lost[d] = true; delete orig[d]; }
-      } else if (c === "X") last[d] = null;
+        else if (st[d] === "X" || (st[d] === undefined && vi === 0)) { lost[d] = st[d] === "X" ? xs[d] : "0"; delete orig[d]; }
+      } else if (c === "X") { last[d] = null; xs[d] = cx[d]; }
       else if (c) last[d] = c;
       if (c) st[d] = c === "S" || c === "X" ? c : "P";
     }
     vi += 1;
   }
   // the month before's trips across the edge: on their SICK days here the trip itself (it was on them when it turned
-  // SICK, so an older trip the walk kept there was gone), unless this page lists the trip (then it takes its own part)
+  // SICK, so an older trip or code the walk kept there was gone), unless this page lists the trip (then it takes its own
+  // part). On its last day the next activity can start (FLICA starts it on the day a trip comes home): a trip or a code
+  // the walk found starting there stays
   for (const p of pre || []) for (const d of want) {
     if (d > p.last) continue;
-    if (orig[d] && `${orig[d].trip}|${orig[d].start}` === `${p.trip}|${p.start}`) { p.taken = true; continue; }
+    const o = orig[d];
+    if (o && `${o.trip}|${o.start}` === `${p.trip}|${p.start}`) { p.taken = true; continue; }
+    if (d === p.last && (o ? o.start >= p.last : lost[d] && lost[d] !== "0" && lost[d] >= p.last)) continue;
     orig[d] = { trip: p.trip, start: p.start, end: p.last, h: p.h, full: p.full, ver: p.ver, est: p.est, tail: true }; delete lost[d]; p.taken = true;
   }
   const live = new Set(((mon && mon.items) || []).filter((it) => it && isP(it.trip)).map((it) => `${it.trip}|${it.start}`));
@@ -2832,6 +2836,13 @@ class FlightWatcherScheduleCard extends HTMLElement {
         const xh = fc == null || !oc.length || sum.ppEst || sum.ppUnk ? 0 : fc - sum.cr - sum.vac - sum.cut;
         if (xh > 1 / 120) { sum.oth = xh; sum.othCodes = oc; sum.gross += xh * RATE; sum.net += xh * RATE * (1 - (fed + stt) / 100); } }
       const fBlk = fl(tt.block), fCr = fl(tt.credit), crAll = sum.cr + sum.vac + (sum.oth || 0);
+      // 1.8.6: how much of the bid period's sick credit the true-up estimate holds. Other counts it into Pay-Gross, and
+      // so does a PAYP estimate (FLICA's month credit less the rest); without either only the admin's per-check model
+      // adds FLICA's month credit the card does not price (mPay's xh), as far as it goes; the flat path adds nothing
+      const skH = skB.reduce((a, b) => a + (b.h || 0), 0);
+      const skPx = !noYear && sum.gross > 0 && PMa && Array.isArray((PMa.tables || {}).single) && PMa.ytd && FWG_ISO.test(PMa.last_stub || "")
+        ? Math.max(0, (fCr || 0) - crAll - sum.cut) : 0;
+      const skIn = sum.oth || sum.ppEst || (skH > 0.005 && skPx >= skH - 1 / 120) ? "all" : skPx > 1 / 120 ? "part" : "none";
       // 1.6.2 review: in the award-only view the figures checked against come from the award file, not FLICA
       const srcW = awd0 ? "award" : "FLICA", srcT = awd0 ? "the award file shows" : "FLICA shows";
       const chk = (mine, flica) => flica == null ? "" : Math.abs(mine - flica) < 1 / 60 ? ` <span class="okc" title="matches ${awd0 ? "the award file" : "FLICA"}">&#10003;</span>` : ` <span class="bad" title="${srcT} ${hm(flica)}">${srcW} ${hm(flica)}</span>`;
@@ -2907,9 +2918,11 @@ class FlightWatcherScheduleCard extends HTMLElement {
             return this._esc([`${di}: ${r.what}.`, `Gross ${c2(r.gross)}${r.erCash ? ` (with ${c2(r.erCash)} ER 415(c) excess)` : ""}`,
               `Federal ${c2(r.fed)}, Social Security ${c2(r.ss)}, Medicare ${c2(fwgR2(r.med + r.addl))}`,
               ...fwgNotes(r, PM),  // 1.8.5 (p): imputed travel, the federal calibration (only when used)
-              // 1.8.6: the sick hours this check pays and where they come from; this month's are in the estimate whenever
-              // FLICA's month credit is on file (mPay prices what the card does not, xh, from it)
-              ...(skTip[di] || []).map((t) => fCr == null && t.startsWith(`${MONTHS[m]} sick`) ? `${t}; not in this estimate (FLICA's month credit is not on file)` : t),
+              // 1.8.6: the sick hours this check pays and where they come from, and how much of this month's the estimate
+              // holds (skIn)
+              ...(skTip[di] || []).map((t) => !t.startsWith(`${MONTHS[m]} sick`) || skIn === "all" ? t
+                : skIn === "part" ? `${t}; this estimate adds only ${hm(skPx)} of FLICA credit the card does not price`
+                : `${t}; not in this estimate (${fCr == null ? "FLICA's month credit is not on file" : "FLICA's month credit leaves no room for it above what the card counts"})`),
               `401(k) ${c2(r.def)}, benefits ${c2(r.pre)}, after-tax deductions ${c2(r.aft)}`,
               `Net ${c2(r.net)}; to main checking after ${c2(+PM.allot || 0)} allotments ${c2(r.toChk)}`,
               `Estimate from pay stubs through ${PM.last_stub}${taxN(+di.slice(0, 4))}.`].join("\n"));
@@ -2933,8 +2946,9 @@ class FlightWatcherScheduleCard extends HTMLElement {
       // 1.8.6: the bid period's sick at the original trips' credit and where it is paid from (display only: inside Other)
       // what the totals do with the sick credit when Other does not count it (a row's SKO and the Sick total)
       const skOff = sum.oth ? "" : sum.ppEst ? "Other is not counted this bid period: the PAYP estimate (FLICA's month credit less everything else) holds this sick credit."
-        : fCr != null ? "Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross; the true-up estimate prices it from FLICA's month credit."
-        : "Other is not counted this bid period and FLICA's month credit is not on file, so this sick credit is not in Credit, Pay-Gross or the true-up estimate.";
+        : skIn === "all" ? "Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross; the true-up estimate prices it from FLICA's month credit."
+        : skIn === "part" ? `Other is not counted this bid period, so this sick credit is not in Credit or Pay-Gross; the true-up estimate adds only ${hm(skPx)} of FLICA's month credit the card does not price${skH > 0.005 ? `, short of its ${hm(skH)}` : ""}.`
+        : `Other is not counted this bid period, so this sick credit is not in Credit, Pay-Gross or the true-up estimate${fCr == null ? " (FLICA's month credit is not on file)" : ""}.`;
       const skTot = (() => {
         if (!skB.length) return "";
         const known = skB.filter((b) => b.h != null), hS = known.reduce((a, b) => a + b.h, 0), unk = skB.length - known.length;

@@ -133,6 +133,11 @@ def test_a_trip_the_next_months_page_never_lists_gives_that_month_its_part():
         fv(([("RES", "2027-02-02", "2027-02-04")], {}), ([("SICK", "2027-01-31", "2027-02-04")], {})),
         fv(([("SICK", "2027-01-31", "2027-02-01")], {})),                                 # SICK from February's first version
         fv(([], {}), ([("SICK", "2027-01-31", "2027-01-31"), ("SICK", "2027-02-01", "2027-02-01")], {})),  # two blocks
+        # round 5: a turn starting on its last day (back to back: FLICA starts it on the day the trip comes home) stays,
+        # and so does a reserve there that turned SICK (unknown); before its last day the trip was on the day
+        fv(([("R4002", "2027-02-01", "2027-02-01")], {"R4002|2027-02-01": {"credit": "6:00"}}), ([("SICK", "2027-01-31", "2027-02-01")], {})),
+        fv(([("RES", "2027-02-01", "2027-02-01")], {}), ([("SICK", "2027-01-31", "2027-02-01")], {})),
+        fv(([("RES", "2027-01-31", "2027-02-01")], {}), ([("SICK", "2027-01-31", "2027-02-01")], {})),  # a reserve from before
     ]
     js = ("const J=%s, C=%s, du0={'X3001|2027-01-29': J[0].trips['X3001|2027-01-29'].duties};"
           "const jb={from:'2027-01-01',to:'2027-01-30'}, fb={from:'2027-01-31',to:'2027-02-28'};"
@@ -153,8 +158,11 @@ def test_a_trip_the_next_months_page_never_lists_gives_that_month_its_part():
     assert r[4] == [[10.0], [[None, [t], False, ["2027-02-02", "2027-02-03", "2027-02-04"]]], 10.0]
     assert r[5] == [[10.0], [[10.0, [t], False, []]], 10.0]
     assert r[6] == [[10.0], [[10.0, [t], False, []], [0, [], True, []]], 10.0]
+    assert r[7] == [[10.0], [[16.0, [t, ["R4002", 6.0, ""]], False, []]], 10.0]
+    assert r[8] == [[10.0], [[None, [t], False, ["2027-02-01"]]], 10.0]
+    assert r[9] == [[10.0], [[10.0, [t], False, []]], 10.0]
     # no duty times on file: January takes it all (an estimate), February's SICK day over it is known at 0:00
-    assert r[7] == [[20.0], [[0, [["X3001", 0, "tail"]], False, []]], 20.0]
+    assert r[10] == [[20.0], [[0, [["X3001", 0, "tail"]], False, []]], 20.0]
 
 
 def test_the_schedule_month_is_the_newest_version_and_a_code_before_sick_clears_the_trip():
@@ -423,13 +431,22 @@ def test_the_card_never_shows_a_bank_split_it_cannot_know():
     pm = payp["sensor.flight_watcher_schedule"]["attributes"]["months"]["2026-11"]
     pm["items"].append({"trip": "PAYP", "start": "2026-11-20", "end": "2026-11-20", "lay": ""})
     pm["days"][19] = ["2026-11-20", "PAYP", ""]; pm["totals"] = {"credit": "90:00"}
-    got = _render([("unk", SICK_JS, unk), ("nofc", SICK_JS, nofc), ("acc", SICK_JS, acc), ("lost", SICK_JS, lost), ("payp", SICK_JS, payp)])
+    def with_payp(st, credit):
+        m = st["sensor.flight_watcher_schedule"]["attributes"]["months"]["2026-11"]
+        m["items"].append({"trip": "PAYP", "start": "2026-11-20", "end": "2026-11-20", "lay": ""})
+        m["days"][19] = ["2026-11-20", "PAYP", ""]; m["totals"] = {"credit": credit}
+        return st
+    noroom = _sick_states(leave=LV)
+    noroom["sensor.flight_watcher_schedule"]["attributes"]["months"]["2026-11"]["totals"] = {"credit": "4:00"}
+    got = _render([("unk", SICK_JS, unk), ("nofc", SICK_JS, nofc), ("acc", SICK_JS, acc), ("lost", SICK_JS, lost), ("payp", SICK_JS, payp),
+                   ("noroom", SICK_JS, noroom), ("part", SICK_JS, with_payp(_sick_states(leave=LV), "10:00")),
+                   ("pilotp", SICK_JS, with_payp(_sick_states(role="pilot"), "90:00"))])
     lt = got["lost"]["tags"][0]["tip"]
     assert "replaces H9101 Nov 3 (12:00, version 11.001) and Nov 5 (what it replaced is not on file)." in lt
     assert "Not every day's trip is on file, so the block's credit is not shown." in lt and "?" in got["lost"]["thrs"]["Sick"]["txt"]
     nf = got["nofc"]
-    assert ("Other is not counted this bid period and FLICA's month credit is not on file, so this sick credit is not in"
-            " Credit, Pay-Gross or the true-up estimate.") in nf["tags"][0]["tip"]
+    assert ("Other is not counted this bid period, so this sick credit is not in Credit, Pay-Gross or the true-up estimate"
+            " (FLICA's month credit is not on file).") in nf["tags"][0]["tip"]
     assert "Inside Other" not in nf["thrs"]["Sick"]["tip"] and "totals count it once" not in nf["tags"][0]["tip"]
     assert "\u0001" not in nf["text"] and "SKO" not in got["unk"]["tags"][0]["tip"]
     assert "FLICA's month credit holds it; the totals count it once (Other)." in _sick_ok_tip(got)
@@ -440,6 +457,17 @@ def test_the_card_never_shows_a_bank_split_it_cannot_know():
     assert "not in this estimate" not in pp["chk"]["Dec 22"] and "FLICA credit the card does not price" in pp["chk"]["Dec 22"]
     assert "November sick 12:00 at the original trips' credit is paid on this true-up" in pp["chk"]["Dec 22"]
     assert "the true-up estimate prices it from FLICA's month credit." in pp["tags"][0]["tip"]
+    # round 5: only what the estimate really holds. FLICA's month credit with no room above what the card counts (VAC
+    # 4:00 only): the check says the sick is not in it; a PAYP of unknown credit and 10:00: 6:00 of it, short of 12:00;
+    # a pilot's card (no per-check model: the true-up is Pay-Gross less the advance): not in it
+    nr = got["noroom"]
+    assert "not in this estimate (FLICA's month credit leaves no room for it above what the card counts)" in nr["chk"]["Dec 22"]
+    assert "this sick credit is not in Credit, Pay-Gross or the true-up estimate." in nr["tags"][0]["tip"]
+    pt = got["part"]
+    assert "this estimate adds only 6:00 of FLICA credit the card does not price" in pt["chk"]["Dec 22"]
+    assert "the true-up estimate adds only 6:00 of FLICA's month credit the card does not price, short of its 12:00." in pt["tags"][0]["tip"]
+    pl = got["pilotp"]
+    assert "this sick credit is not in Credit, Pay-Gross or the true-up estimate." in pl["tags"][0]["tip"] and "prices it" not in pl["text"]
     assert "not in this estimate" not in got["acc"]["chk"]["Dec 22"]
     a = got["acc"]["thrs"]["Sick"]["tip"]
     assert ("Next: December's sick (the Jan 22, 2027 advice) has 21:09 in the bank (with November's 5.65 h accrual),"
