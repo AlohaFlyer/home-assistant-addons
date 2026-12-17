@@ -87,7 +87,7 @@ def test_the_card_puts_the_bank_left_on_the_sick_line_for_the_admin_only():
                    ("none", LEFT_JS, _sick_states()), ("pilot", LEFT_JS, _sick_states(role="pilot")),
                    ("tags", SICK_JS, _sick_states(leave=LV))])
     # 1.8.6's fixture: bank 9.50 on Dec 22 pays 9:30 of the 12:00 trip, vacation 2:30
-    assert [(x["d"], x["txt"], x["after"]) for x in got["ledger"]] == [("2026-11-03", "· bank empty, 2:30 from vacation", True)]
+    assert [(x["d"], x["txt"], x["after"]) for x in got["ledger"]] == [("2026-11-03", "· bank empty, 2:30 from vacation, 0:30 vac left", True)]
     assert "vac2" in got["ledger"][0]["cls"] and "9.50 h before, 0.00 h left" in got["ledger"][0]["tip"]
     assert got["noapp"][0]["txt"] == "· bank empty, 2:30 short" and " out" in got["noapp"][0]["cls"]
     assert got["none"] == [] and got["pilot"] == []  # no bank on file; a pilot never sees the admin's bank
@@ -99,3 +99,28 @@ def test_source_keeps_the_figure_beside_the_tag_and_display_only():
     seg = SRC[a:SRC.index("const skTag = ", a) + 400]
     assert "fwSickLeft(skr, skw, hm, dh, pdl, vacBy)" in seg and "${skLeft}" in seg and "sum." not in seg
     assert chr(0x2014) not in SRC[SRC.index("const fwSickLeft = "):SRC.index("const fwpMd5 = ")]
+
+
+# ---------------------------------------------------------------- 1.8.8: the vacation counts down the same way
+def test_vacation_counts_down_on_each_line_it_pays():
+    # bank 47.50 by the debit; March's trips 15 + 15 + 12.5 + 10 + 9 = 61.50 h: 14:00 past the bank, from 10.00 h
+    # Vacation + 6.00 h Banked Vacation = 16.00 h
+    js = ("const lv=%s; const B=[['a',15],['b',15],['c',12.5],['d',10],['e',9]];"
+          "const ms=[{key:'2027-02',sick:false,blocks:[]},{key:'2027-03',sick:true,blocks:B.map(([id,h])=>({id,h}))}];"
+          "const L=fwSickLedger(lv,ms,true), W=fwSickLedger(lv,ms,false);"
+          "console.log(JSON.stringify({o:B.map(([id])=>fwSickLeft(L.rows[id],W.rows[id],hm,dh,pdl,'the approval')),"
+          "vleft:L.vleft}))")
+    r = _js(js % json.dumps(dict(LEAVE, vac_ok="2027-03-01", vac=10.0, banked_vac=6.0)))
+    assert [x["txt"] for x in r["o"]] == ["32:30 left", "17:30 left", "5:00 left",
+                                          "bank empty, 5:00 from vacation, 11:00 vac left",
+                                          "bank empty, 9:00 from vacation, 2:00 vac left"]
+    assert r["vleft"] == 2.0 and r["o"][3]["cls"] == " vac2"
+    assert "Vacation after this trip: 16.00 h before, 11.00 h left" in r["o"][3]["tip"]
+    assert "VAC days you take and next year's vacation are not counted" in r["o"][3]["tip"]
+    # more than is left: the line says how much vacation is short, in red
+    r2 = _js(js % json.dumps(dict(LEAVE, vac_ok="2027-03-01", vac=3.0, banked_vac=0)))
+    assert r2["o"][3]["txt"] == "bank empty, 5:00 from vacation, vacation 2:00 short" and r2["o"][3]["cls"] == " out"
+    assert r2["o"][4]["txt"] == "bank empty, 9:00 from vacation, vacation 9:00 short"  # this trip's own part
+    # neither vacation line on file: the 1.8.7 words, no vacation count
+    r3 = _js(js % json.dumps(dict(LEAVE, vac_ok="2027-03-01")))
+    assert r3["o"][4]["txt"] == "bank empty, 9:00 from vacation" and r3["vleft"] is None

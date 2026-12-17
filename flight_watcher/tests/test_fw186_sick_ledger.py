@@ -20,7 +20,7 @@ def _sick_src():
     lines = [ln for ln in SRC.split("\n") if ln.startswith(("const hrs = ", "const FWG_ISO = ", "const fwgDay = ",
                                                               "const fwgMins = "))]
     a = SRC.index("const FWS_ACC = ")
-    b = SRC.index("return { rows, debits, log, left: unk ? null : bank };", a)
+    b = SRC.index("return { rows, debits, log, left: unk ? null : bank, vleft: unk ? null : vbank };", a)  # 1.8.8: vleft
     b = SRC.index("\n};\n", b) + 4
     f = SRC.index("function fwSplit(")
     return "\n".join(lines) + "\n" + SRC[f:SRC.index("\n}\n", f) + 3] + "\n" + SRC[a:b]
@@ -291,8 +291,10 @@ def test_the_bank_pays_first_then_approved_vacation():
     # February: debited Mar 22 (nothing), its 7.50 accrual posts Apr 7; March is debited Apr 22: bank 4 + 7.5 = 11.5
     d = r["debits"]["2027-03"]
     assert d["date"] == "2027-04-22" and d["before"] == 11.5 and d["acc"] == [{"key": "2027-02", "h": 7.5, "date": "2027-04-07", "unk": False}]
-    assert r["rows"]["a"] == {"sick": 6.0, "vac": 0, "none": 0, "before": 11.5, "after": 5.5, "debit": "2027-04-22", "unk": False}
-    assert r["rows"]["b"] == {"sick": 5.5, "vac": 7.0, "none": 0, "before": 5.5, "after": 0, "debit": "2027-04-22", "unk": False}
+    assert r["rows"]["a"] == {"sick": 6.0, "vac": 0, "none": 0, "before": 11.5, "after": 5.5, "debit": "2027-04-22", "unk": False,
+                                **({"vbefore": None, "vafter": None} if "vafter" in r["rows"]["a"] else {})}  # 1.8.8
+    assert r["rows"]["b"] == {"sick": 5.5, "vac": 7.0, "none": 0, "before": 5.5, "after": 0, "debit": "2027-04-22", "unk": False,
+                                **{k: r["rows"]["b"][k] for k in ("vbefore", "vafter") if k in r["rows"]["b"]}}  # 1.8.8
     assert (d["sick"], d["vac"], d["none"], d["after"]) == (11.5, 7.0, 0, 0)
     # March had a sick call: its accrual is acc_sick (0 by default, PWA 12.A.1.b), posting May 7
     assert r["left"] == 0
