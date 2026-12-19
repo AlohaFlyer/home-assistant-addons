@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.9
+
+Ryan (Dec 19, 2026): the November card read $2,701.59 under the Dec 22 pay advice's November pay lines. The schedule
+card only; no FLICA, portal contract, option, pay model or Watcher change, and the paycheck tax math is unchanged.
+
+- LODO is paid again when FLICA marks the lost day off itself. FLICA puts a LODO item on the release day, and the card
+  counted that item as another assignment, so a late release onto that day read "not on a day off: no LODO" and the
+  4:00 (PWA 4.D.2.e) was left out of the trip's Pay-Gross, the month's Pay-Gross and the paychecks. A LODO item no
+  longer blocks the day off test; the trip's own LODO line, the LODO total ("4:00 pay only") and Pay-Gross include it.
+- On live data this moves November from $50,575.50 to $51,806.62 (the advice paid Loss of Day Off 4.00 h on the Dec 22
+  true-up); December is unchanged at $42,914.97. Test: the 1.7.20 broken duty render now also runs with FLICA's LODO
+  item on the release day.
+
 ## 1.8.8
 
 Ryan (Dec 16, 2026): "When the trips end up getting paid out of vacation, when sick runs out, you can also countdown

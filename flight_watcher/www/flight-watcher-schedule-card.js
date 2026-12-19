@@ -2521,7 +2521,9 @@ class FlightWatcherScheduleCard extends HTMLElement {
       // delay vs reassignment, LODO, recall). A day off = no other assignment on the schedule that day (a VAC, PAYP or
       // reserve code is not off). pwaAdj: the trip's own times with FLICA's credit replaced only where FLICA counted a
       // delayed leg twice (fix), so Credit, Soft, Pay-Gross, the totals and the paychecks all use the PWA credit
-      const isOffFor = (iso, self) => !near.some((it) => it && it.trip && `${it.trip}|${it.start}` !== self && it.start <= iso && iso <= (it.end || it.start));
+      // 1.8.9 (Ryan, Dec 19, 2026; the Dec 22 advice's Loss of Day Off 4.00 h for Nov 21): FLICA puts a LODO item on the
+      // lost day off itself, so that item is the LODO, not another assignment: the day stays off and the 4:00 is paid
+      const isOffFor = (iso, self) => !near.some((it) => it && it.trip && it.trip !== "LODO" && `${it.trip}|${it.start}` !== self && it.start <= iso && iso <= (it.end || it.start));
       const pwaOf = (d, trip, ot, pr) => (isP(trip) && trip !== PAYP ? fwPwaTrip({ start: d, ot, pr: pr && pr.days && pr.days.has(d) ? pr : null,
         isOff: (iso) => isOffFor(iso, `${trip}|${d}`), rcl: fwRclOf(erOv, `${trip}|${d}`), mine: !!String((ot && ot.seat) || "").trim(),
         keep: erOv.includes(`K+${trip}|${d}`), ct: ctSnap ? (() => { const c = fwCtFind(ctSnap, trip, d); return c ? fwCtM(c.credit) : null; })() : null,
