@@ -146,18 +146,26 @@ def test_card_and_pay_py_share_the_tz_table():
     assert card == PAY.FW_TZ
 
 
-def test_schedule_card_draws_the_pwa_breakdown_and_lodo():
+# 1.8.9 (Ryan, Dec 19, 2026: the November card read $2,701.59 under the Dec 22 advice): FLICA marks the lost day off
+# itself with a LODO item on the release day. That item is the LODO, not another assignment, so the day still counts as
+# a day off and the 4:00 is paid (it was dropped: "not on a day off: no LODO").
+@pytest.mark.parametrize("flica_lodo", [False, True])
+def test_schedule_card_draws_the_pwa_breakdown_and_lodo(flica_lodo):
     sync_api = pytest.importorskip("playwright.sync_api")
     from test_cards import _chromium
     days = [[f"2026-11-{d:02d}", "", ""] for d in range(1, 31)]
     days[17] = ["2026-11-18", "H9606A", "JFK"]
+    items = [{"trip": "H9606A", "start": "2026-11-18", "end": "2026-11-21", "lay": "JFK"}]
+    if flica_lodo:
+        days[20] = ["2026-11-21", "LODO", ""]
+        items.append({"trip": "LODO", "start": "2026-11-21", "end": "2026-11-21", "lay": ""})
     package = {"month": "2026-11", "source": "synthetic", "start": "2026-11-01", "end": "2026-11-30",
                "cols": ["id", "report", "dep", "release", "rel_days", "first_duty_min", "route", "credit", "tafb", "days"],
                "rows": [["H9606", "14:45", "15:45", "15:10", 2, 960, "HNL-JFK-HNL", "21h00", "48h25", "18"]],
                "detail": {"H9606": DET}}
     ot = dict(OT)
     st = {"sensor.flight_watcher_schedule": {"state": "", "last_updated": "a", "attributes": {"updated": "Nov 20, 2026", "months": {
-              "2026-11": {"items": [{"trip": "H9606A", "start": "2026-11-18", "end": "2026-11-21", "lay": "JFK"}],
+              "2026-11": {"items": items,
                           "days": days, "totals": {"credit": "32:19", "block": "21:08"}, "updated": "Nov 20, 2026"}}}},
           "sensor.flight_watcher_own_trip_times": {"state": "1", "last_updated": "a", "attributes": {"trips": {"H9606A|2026-11-18": ot}}},
           "input_number.flight_watcher_month_offset": {"state": "0", "last_updated": "a"},
