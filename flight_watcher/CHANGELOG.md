@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.8.10
+
+Ryan (Dec 19, 2026: "Do all of these"): after 1.8.9 and the H3815B +15% mark, November read $290.12 under the Dec 22
+advice, $277.00 of it the advice's "PLT - Door Closure Pay" 0.90 h that the card did not count. The schedule card only;
+no FLICA, portal contract, option, pay model or Watcher change, and the paycheck tax math is unchanged.
+
+- Door closure pay is counted. LOA 25-03 starts Flight Time at main cabin door closure and ends it at upper deck door
+  open; until the Company's software records door times, the transition plan (HAL MEC Special Update, Dec 31, 2025)
+  pays each pairing the month's average door closure to wheels moving and brake set to door open, by fleet and
+  station, pay only (no credit), above any rig, on its own pay code on the true-up. FW has no station averages, so
+  each operated leg (deadheads left out, legs per duty from the pairings package) flown in the bid period (PWA 4.A,
+  as fwSplit) pays DOOR_MIN_LEG = 54/11 minutes, the November 2026 calibration (0.90 h over the 11 legs flown in
+  that bid period). A pay model attribute door_min_leg (minutes) replaces it when a later advice is calibrated.
+- Where it shows: each trip's Pay-Gross and its breakdown ("Door closure $NN est"), a "Door" item in the totals
+  (pay only, est), the month's Pay-Gross, Pay-Net and the 22nd true-up. Never in Credit or Block. A trip carried in
+  from the bid period before counts its legs flown here too.
+- On live data this moves November by $277.00 to $53,263.97 against the advice's $53,277.09; the $13.12 left is
+  HAL's IRO override hour basis and payroll hundredths. Test: tests/test_fw1810_door_closure.py.
+
 ## 1.8.9
 
 Ryan (Dec 19, 2026): the November card read $2,701.59 under the Dec 22 pay advice's November pay lines. The schedule

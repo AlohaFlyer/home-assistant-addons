@@ -744,10 +744,10 @@ def test_the_button_is_not_on_the_portal_and_a_pilots_copy_uses_his_prefix():
 def test_version_changelog_readme_and_no_em_dash():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cfg = open(os.path.join(here, "config.yaml"), encoding="utf-8").read()
-    assert 'version: "1.8.9"' in cfg  # 1.8.9 on top since Dec 19
-    assert 'VERSION = "1.8.9"' in open(os.path.join(here, "watcher.py"), encoding="utf-8").read()
+    assert 'version: "1.8.10"' in cfg  # 1.8.10 on top since Dec 19
+    assert 'VERSION = "1.8.10"' in open(os.path.join(here, "watcher.py"), encoding="utf-8").read()
     log = open(os.path.join(here, "CHANGELOG.md"), encoding="utf-8").read()
-    assert log.startswith("# Changelog\n\n## 1.8.9\n")
+    assert log.startswith("# Changelog\n\n## 1.8.10\n")
     assert all(f"\n## {v}\n" in log for v in ("1.8.8", "1.8.7", "1.8.6", "1.8.5", "1.8.4", "1.8.3", "1.8.2", "1.8.1"))
     top = log.split("\n## 1.8.1\n")[0]
     for word in ("00:56", "01:03", "01:15", "30 min", "24 h", "Check now", "CrewTrac", "refresh", "loads",

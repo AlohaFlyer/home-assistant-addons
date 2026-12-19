@@ -869,6 +869,36 @@ function fwPkgDuties(pr) {
   return out;
 }
 
+// 1.8.10 (Ryan, Dec 19, 2026: "Do all of these"; the Dec 22 advice's PLT - Door Closure Pay 0.90 h for November):
+// LOA 25-03 Flight Time runs from main cabin door closure (or engine start) to upper deck door open. Until the Company's
+// software records door times, the transition plan (HAL MEC Special Update, Dec 31, 2025) pays each pairing, on its own
+// pay code, pay only (no credit) and above any rig or minimum: the month's average door closure to wheels moving (by
+// fleet and departure station) plus parking brake to upper deck door open (by fleet and arrival station, post-flight
+// fumigation included where required). FW has no station averages, so each operated leg (no deadhead) pays
+// DOOR_MIN_LEG minutes, calibrated on the November 2026 true-up: 0.90 h for the 11 legs flown in that bid period. The
+// pay model's door_min_leg (a later month's calibration) replaces it. An estimate, labeled so.
+const DOOR_MIN_LEG = 54 / 11;
+// fwDoorLegs: the operated legs of a trip that depart in the bid period from..to (ISO), each duty in the bid period of
+// its HST departure day (PWA 4.A, as fwSplit). Legs per duty from the pairings package detail (its legs less DH) when
+// it lists as many duties as the trip's own times, else one per duty with block. {n: here, all: the whole trip}; null
+// when no duty is on file (the trip's own times nor its package).
+function fwDoorLegs(st, duties, pr, from, to) {
+  const t0 = Date.parse(String(st).slice(0, 10) + "T00:00:00Z");
+  if (Number.isNaN(t0)) return null;
+  const own = Array.isArray(duties) && duties.length && duties.every((x) => x && typeof x.dep === "number" && typeof x.blk === "number") ? duties : null;
+  const du = own || fwPkgDuties(pr);
+  if (!du.length) return null;
+  const pd = pr && pr.det && Array.isArray(pr.det.duties) && pr.det.duties.length === du.length ? pr.det.duties : null;
+  let n = 0, all = 0;
+  du.forEach((x, i) => {
+    const pl = pd && pd[i] && Array.isArray(pd[i].legs) ? pd[i].legs.filter((l) => Array.isArray(l) && String(l[1] || "").trim().toUpperCase() !== "DH") : null;
+    const k = !(x.blk > 0) ? 0 : pl ? pl.length : 1;
+    const d = new Date(t0 + Math.floor(x.dep / 1440) * 864e5).toISOString().slice(0, 10);
+    all += k; if (from <= d && d <= to) n += k;
+  });
+  return { n, all };
+}
+
 // 1.7.20 (Hark, pay engine; Ryan, Nov 20, 2026: "Update my pay in FW ... so that our numbers are always 100% perfect").
 // Pilots on a crew: the package crew line (CA01FO01RO01 = 3), a number, or FLICA's own crew list (["CA Doe, Jane (1)",
 // "FO ..."]: one per seat listed, plus the Captain when the list names none; a 4-pilot charter lists only its FOs and RO)
@@ -2419,7 +2449,7 @@ class FlightWatcherScheduleCard extends HTMLElement {
         }
       } else if (pk === false) note = `No ${MONTHS[m]} pairing package on file, so no tag-on ideas.`;
       { const sc0 = this._school(key + "-15"); if (sc0 === false && this._role() === "admin") note += (note ? " " : "") + `No HPA school calendar file for this school year (school_YYYY-YY.json); holidays shown instead.`; }
-      const sum = { blk: 0, cr: 0, soft: 0, gross: 0, net: 0, vac: 0, vacDays: 0, payp: 0, ppEst: false, ppCov: [], ppUnk: "", lodo: 0, rcl: 0, cut: 0, cutT: [], ctBad: [] };
+      const sum = { blk: 0, cr: 0, soft: 0, gross: 0, net: 0, vac: 0, vacDays: 0, payp: 0, ppEst: false, ppCov: [], ppUnk: "", lodo: 0, rcl: 0, door: 0, doorN: 0, cut: 0, cutT: [], ctBad: [] };
       const tt = mon.totals || {};
       const fl = (v) => { const m = /^(\d+)[.:](\d{2})$/.exec(String(v || "")); return m ? parseInt(m[1], 10) + parseInt(m[2], 10) / 60 : null; };
       const mdy = (iso) => { const mo = MON3[parseInt(String(iso).slice(5, 7), 10) - 1] || ""; return `${mo.slice(0, 1)}${mo.slice(1).toLowerCase()} ${parseInt(String(iso).slice(8, 10), 10) || ""}`.trim(); };
@@ -2550,7 +2580,9 @@ class FlightWatcherScheduleCard extends HTMLElement {
         const z = (v) => (v ? "0:00" : "");
         const bcs = whole ? bcsAll : sp ? [sp.bl != null ? hm(sp.bl / 60) : "", sp.cr != null ? hm(sp.cr / 60) : "", sp.cr != null && sp.bl != null ? hm(Math.max(0, sp.cr - sp.bl) / 60) : ""]
           : [z(bcsAll[0]), z(bcsAll[1]), z(bcsAll[2])];
-        return { ot, pkr, bcsAll, bcs, inP, whole, sp, pa };
+        // 1.8.10: the operated legs here for door closure pay (pay only), the package detail only for the exact pairing
+        const door = isP(trip) && trip !== PAYP ? fwDoorLegs(d, ot.duties, pkr.days && pkr.days.has(d) ? pkr : null, bp.from, bp.to) : null;
+        return { ot, pkr, bcsAll, bcs, inP, whole, sp, pa, door };
       };
       // FW-0080: what a row's split mark says (its part here, and what part pays in the other bid period, PWA 4.A)
       const splitWhy = (d, trip, F) => {
@@ -2710,6 +2742,9 @@ class FlightWatcherScheduleCard extends HTMLElement {
       // the Chief Pilot's approval). The live month only, and display only: FLICA's month credit already holds the sick
       // credit, which Other prices into Credit, Pay-Gross and the checks, so nothing here is added to a total.
       const PMa = admin ? (S["sensor.flight_watcher_pay_model"] || {}).attributes || null : null;
+      // 1.8.10: door closure minutes per operated leg (the pay model's door_min_leg when a later advice calibrates it)
+      const doorMin = PMa && Number(PMa.door_min_leg) > 0 && Number(PMa.door_min_leg) < 60 ? Number(PMa.door_min_leg) : DOOR_MIN_LEG;
+      const doorTxt = `${doorMin.toFixed(1)} min a leg${doorMin === DOOR_MIN_LEG ? ", the November 2026 average (0.90 h over 11 legs)" : ", the pay model's door_min_leg"}`;
       const lv = PMa && PMa.leave && typeof PMa.leave === "object" && FWG_ISO.test(PMa.leave.as_of || "") ? PMa.leave : null;
       const perA = (st && st.attributes && st.attributes.periods) || {};
       // a month's bid period (the sensor's periods; the calendar month when none), for a trip across its edge (PWA 4.A)
@@ -2793,11 +2828,14 @@ class FlightWatcherScheduleCard extends HTMLElement {
         const pa = F.pa, lodoD = pa && gross != null ? pa.lodoDays.filter(inBp) : [];
         const rclH = pa && gross != null && F.inP ? (pa.rclAll ? cH : pa.rcl / 60) : 0;
         const lodoV = lodoD.length * 4 * RATE, rclV = rclH * RATE;
-        const total = gross != null ? gross + roV + erV + lodoV + rclV : null;
+        // 1.8.10: door closure pay (LOA 25-03 transition plan, pay only) on the legs flown in this bid period
+        const doorN = F.door && gross != null && F.inP ? F.door.n : 0, doorH = doorN * doorMin / 60, doorV = doorH * RATE;
+        const total = gross != null ? gross + roV + erV + lodoV + rclV + doorV : null;
         const net = total != null ? total * (1 - (fed + stt) / 100) : null;
         if (trip && trip !== "VAC" && trip !== PAYP) tripPay[trip + "|" + d] = tripFull(hrs(bcsAll[1]) != null ? hrs(bcsAll[1]) : hx(pkr.credit), hrs(bcsAll[0]) != null ? hrs(bcsAll[0]) : hx(pkr.block), nP, l, trip + "|" + d, seat);
         // FW-0080: the bid period's (a trip its part flown in it; a PAYP or VAC day in it), never the calendar month's
         if (trip && trip !== "VAC" && (trip === PAYP ? inBp(d) : F.inP)) { sum.blk += bH || 0; sum.cr += cH || 0; sum.soft += hrs(bcs[2]) || 0; sum.gross += total || 0; sum.net += net || 0; }
+        if (doorN) { sum.door += doorH; sum.doorN += doorN; }
         if (pa && F.inP && gross != null) { sum.lodo += lodoD.length * 4; sum.rcl += rclH; sum.cut += pa.cut / 60; if (pa.fix) sum.cutT.push(`${trip} ${mdy(d)}: FLICA ${pa.flica != null ? hm(pa.flica / 60) : "?"}, PWA ${hm(pa.use / 60)}`); }
         if (trip === PAYP && inBp(d) && cH != null) { sum.payp += cH; sum.ppEst = sum.ppEst || !!pp.est; }
         if (trip === "VAC" && inBp(d)) { sum.vacDays += 1; sum.vac += VAC_H; sum.gross += VAC_H * RATE; sum.net += VAC_H * RATE * (1 - (fed + stt) / 100); }
@@ -2813,9 +2851,11 @@ class FlightWatcherScheduleCard extends HTMLElement {
           .concat(ovLine ? [ovLine] : [])
           .concat(lodoD.length ? [`LODO ${usd(lodoV)} (4:00 x ${lodoD.length} lost day${lodoD.length > 1 ? "s" : ""} off: ${lodoD.map(mdy).join(", ")}; released in domicile after the scheduled footprint, PAY only, no credit, PWA 4.D.2.e${pa && pa.brk ? "; ALPA DART 417120" : ""})`] : [])
           .concat(rclV ? [`Recall +100% ${usd(rclV)} (${hm(rclH)} x ${rateTxt}: 200% pay, 100% credit on the recall ${pa.rclAll ? "trip" : "duties"}, PWA 4.M.1.a)`] : [])
+          .concat(doorN ? [`Door closure ${usd(doorV)} est (${doorN} leg${doorN > 1 ? "s" : ""} flown here x ${doorTxt}: ${hm(doorH)} x ${rateTxt}, pay only, no credit; LOA 25-03 transition plan, the Company's monthly station averages)`]
+            : F.door === null && gross != null && isP(trip) && trip !== PAYP && F.inP ? ["Door closure not counted: no duty times on file to count the legs"] : [])
           .concat(trip === PAYP ? [ppTitle(pp)] : [])
           .concat(pa ? this._pwaLines(pa, F, hm, mdy) : [])
-          .concat(gross != null && trip !== PAYP && isP(trip) ? [`Pay-Gross ${usd(total)}: credit pay ${usd(gross)}${roV || erV ? ` + override ${usd(roV + erV)}` : ""}${lodoV ? ` + LODO ${usd(lodoV)}` : ""}${rclV ? ` + recall ${usd(rclV)}` : ""}. Credit ${bcs[1]}${lodoD.length || rclV ? `; pay hours ${hm(cH + lodoD.length * 4 + rclH)} (LODO and recall are pay, not credit)` : ""}.${pa && pa.brk ? " Broken duty paid per ALPA DART 417120 (original duty protected, re-report its own duty period, PWA 4.C.3.a; LODO PWA 4.D.2.e)." : ""}`].concat(ctT.line ? [
+          .concat(gross != null && trip !== PAYP && isP(trip) ? [`Pay-Gross ${usd(total)}: credit pay ${usd(gross)}${roV || erV ? ` + override ${usd(roV + erV)}` : ""}${lodoV ? ` + LODO ${usd(lodoV)}` : ""}${rclV ? ` + recall ${usd(rclV)}` : ""}${doorV ? ` + door closure ${usd(doorV)}` : ""}. Credit ${bcs[1]}${lodoD.length || rclV || doorV ? `; pay hours ${hm(cH + lodoD.length * 4 + rclH + doorH)} (${["LODO", "recall", "door closure"].filter((x, i) => [lodoD.length, rclV, doorV][i]).join(" and ")} ${lodoD.length + (rclV ? 1 : 0) + (doorV ? 1 : 0) > 1 ? "are" : "is"} pay, not credit)` : ""}.${pa && pa.brk ? " Broken duty paid per ALPA DART 417120 (original duty protected, re-report its own duty period, PWA 4.C.3.a; LODO PWA 4.D.2.e)." : ""}`].concat(ctT.line ? [
             ctT.line + (ctT.ct && ctT.ct.projected ? ` [${ctT.ct.projected}]` : "") + (ctT.ok === false && ctT.ct ? `. Authoritative: CrewTrac ${ctT.ct.credit} credit / ${ctT.ct.block || "?"} block` : "")] : []) : []) : [];
         // 1.8.6: a sick block's first day: its trip's credit, that credit's pay and where it comes from (display only)
         const skb = trip === "SICK" ? skFirst[d] || null : null;
@@ -2859,8 +2899,10 @@ class FlightWatcherScheduleCard extends HTMLElement {
       for (const { it, F } of carried.values()) {
         const cH = hrs(F.bcs[1]), bH = hrs(F.bcs[0]), seat = (F.ot.seat || "").toUpperCase(), nP = nOf(F.pkr, F.ot);
         const lodoC = F.pa ? F.pa.lodoDays.filter(inBp).length * 4 : 0;  // 1.7.20: a LODO day in this bid period (pay only)
-        const total = cH != null ? cH * RATE + fwOverride(seat, nP, bH, cH, RATE, erOn(`${it.trip}|${it.start}`, it.lay || "", nP)).v + lodoC * RATE : null;
+        const doorC = cH != null && F.door ? F.door.n * doorMin / 60 : 0;  // 1.8.10: its legs flown here (pay only)
+        const total = cH != null ? cH * RATE + fwOverride(seat, nP, bH, cH, RATE, erOn(`${it.trip}|${it.start}`, it.lay || "", nP)).v + lodoC * RATE + doorC * RATE : null;
         sum.lodo += cH != null ? lodoC : 0;
+        if (doorC) { sum.door += doorC; sum.doorN += F.door.n; }
         sum.blk += bH || 0; sum.cr += cH || 0; sum.soft += hrs(F.bcs[2]) || 0; sum.gross += total || 0; sum.net += total != null ? total * (1 - (fed + stt) / 100) : 0;
         carryT.push(`${it.trip} ${mdy(it.start)}: ${F.bcs[0] || "?"} block, ${F.bcs[1] || "?"} credit flown in this bid period${F.sp && F.sp.est ? " (credit by block share, an estimate)" : ""}`);
       }
@@ -3029,6 +3071,8 @@ class FlightWatcherScheduleCard extends HTMLElement {
         // 1.7.20: pay with no credit (PWA 4.D.2.e LODO, the recall's extra 100%, 4.M.1.a): inside Pay-Gross, never in Credit
         ["LODO", sum.lodo ? `<span class="ppt" title="${this._esc(`Loss of Day Off: 4:00 pay, no credit, per day off lost (PWA 4.D.2.e). Inside Pay-Gross and the paychecks, not in Credit.`)}">${hm(sum.lodo)} <span class="k">pay only</span></span>` : ""],
         ["Recall", sum.rcl ? `<span class="ppt" title="${this._esc(`Recall: 200% pay, 100% credit (PWA 4.M.1.a). The extra 100% is inside Pay-Gross, not in Credit.`)}">+${hm(sum.rcl)} <span class="k">pay only</span></span>` : ""],
+        // 1.8.10: door closure pay (LOA 25-03 transition plan): inside Pay-Gross, never in Credit
+        ["Door", sum.door > 0.001 ? `<span class="ppt" title="${this._esc(`Door closure pay, an estimate: ${sum.doorN} leg${sum.doorN > 1 ? "s" : ""} flown in this bid period x ${doorTxt} = ${hm(sum.door)} x ${rateTxt} = ${usd(sum.door * RATE)}. LOA 25-03 transition plan: the Company pays each pairing its monthly average door closure to wheels moving and brake set to door open, by fleet and station (pay only, no credit, above any rig), on the true-up. Inside Pay-Gross and the paychecks, not in Credit.`)}">${hm(sum.door)} <span class="k">pay only, est</span></span>` : ""],
         // 1.7.2: the pay protected credit inside Credit (never in Block or Block Avail: not flown)
         ["PAYP", sum.payp || sum.ppUnk ? `<span class="ppt" title="${this._esc(`Pay protected credit inside Credit, Pay-Gross and Pay-Net (${PAYP_REF}). Not in Block or Block Avail: not flown.${sum.ppEst ? ` Estimate: ${srcFl}'s month credit less everything else counted.` : ""}${ppCovT ? " " + ppCovT : ""}${sum.ppUnk ? ` A PAYP's credit is unknown and not counted: ${sum.ppUnk}.` : ""}`)}">${sum.payp ? hm(sum.payp) : ""}${sum.ppEst ? ' <span class="k">estimate</span>' : ""}${sum.ppUnk ? `${sum.payp ? " +" : ""} <span class="bad">credit unknown</span>` : ""}</span>` : ""]]) +
         tgrp("tpay", noYear ? [["Pay", "set your longevity year in Pay settings"]] : [["Pay-Gross", usd(sum.gross)], ["Pay-Net", usd(sum.net)]]) + chkGrp +
