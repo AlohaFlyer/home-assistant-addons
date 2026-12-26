@@ -18,7 +18,8 @@
   {"id": "schedule", "title": "Schedule", "cards": [
    {"type": "custom:flight-watcher-schedule-card-{name}"},
    {"type": "custom:flight-watcher-requests-card-{name}"},
-   {"type": "custom:flight-watcher-improved-card-{name}", "entity": "sensor.flight_watcher_{name}_improved_pay_gross"}
+   {"type": "custom:flight-watcher-improved-card-{name}", "entity": "sensor.flight_watcher_{name}_improved_pay_gross"},
+   {"type": "custom:flight-watcher-far-forecast-card-{name}"}
   ]},
   {"id": "pilot", "title": "Pilot", "cards": [
    {"type": "custom:flight-watcher-pilot-search-card-{name}"},
