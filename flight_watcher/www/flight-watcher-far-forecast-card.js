@@ -1,17 +1,21 @@
 // Flight Watcher FAR 117 forecast card (1.8.11, Ryan, Dec 26 2026: "This forecast needs to be incorporated into the FW
 // page ... forecast into February to help us do the February NAVBLUE bidding", plus "30 in 7 rest"). Built by Hark.
-// Reads sensor.hark_far117_forecast (Hark publishes it daily over retained MQTT, topic hark/far117/*): one row per day
+// 1.8.12: renamed from far117 (cards.CARD_RE takes letters only, so 1.8.11 never deployed it) and reads the Watcher's
+// own entity sensor.flight_watcher_far_forecast (topics <prefix>/far_forecast/state and /attributes, retained; Hark
+// publishes the data daily for every pilot), so a second pilot's copy and his portal show his own forecast.
+// One row per day
 // with the rolling 14 CFR 117 values at the end of that day HST:
 //   ft28 / ft28_room     117.23(b)(1) flight time in the last 672 h, limit 100:00
 //   fdp7 / fdp7_room     117.23(c)(1) FDP in the last 168 h, limit 60:00
 //   fdp28 / fdp28_room   117.23(c)(2) FDP in the last 672 h, limit 190:00
 //   rest168_max, rest30_ok  117.25(b) 30 consecutive hours free from duty in any 168 h
-//   syd_fit              true/false: would a typical SYD turn (H3697 shape) starting that day stay legal on every limit
+//   syd_fit              true/false: would the pilot's typical trip (attributes.fit_label, e.g. "SYD 4-day") starting
+//                        that day stay legal on every limit without touching another trip
 // Layout (Tribal Council, Dec 26 2026): summary strip of the selected day with bars (not dials) naming the tightest
 // limit, then a calendar heatmap colored by flight-time room (green > 42 h, amber 21 to 42 h = one SYD turn, red < 21 h),
 // a duty badge and a SYD-fit chip on each open day; tap a day for its four numbers. Information only.
-// Usage: type: custom:flight-watcher-far117-card   (optional: entity: sensor.hark_far117_forecast)
-const F117_ENTITY = "sensor.hark_far117_forecast";
+// Usage: type: custom:flight-watcher-far-forecast-card   (optional: entity: sensor.hark_far117_forecast)
+const F117_ENTITY = "sensor.flight_watcher_far_forecast";  // a second pilot's copy reads his own (cards.pilot_copy)
 const F117_LIM = { ft28: 6000, fdp7: 3600, fdp28: 11400, rest: 1800 };
 
 function f117Min(s) {
@@ -70,6 +74,7 @@ class FlightWatcherFar117Card extends HTMLElement {
     const today = f117TodayHst();
     let sel = this._sel && byDate[this._sel] ? this._sel : (byDate[today] ? today : days[0].date);
     const a = st.attributes;
+    this._fit = a.fit_label || "";
     const gen = a.generated ? String(a.generated).replace("T", " ").slice(0, 16) + " HST" : "";
     root.innerHTML = `${this._css()}<ha-card><div class="pad">
       <div class="head"><div class="title">FAR 117 forecast</div>
@@ -77,7 +82,7 @@ class FlightWatcherFar117Card extends HTMLElement {
       ${this._summary(byDate[sel])}
       ${this._legend()}
       ${this._calendar(days, byDate, sel, today)}
-      ${a.note ? `<div class="muted small note">${f117Esc(a.note)} A SYD chip tests one typical turn starting that day.</div>` : ""}
+      ${a.note ? `<div class="muted small note">${f117Esc(a.note)} A chip tests one ${f117Esc(this._fit || "typical trip")} starting that day.</div>` : ""}
     </div></ha-card>`;
     root.querySelectorAll("[data-date]").forEach((el) => {
       const go = () => { this._sel = el.getAttribute("data-date"); this._sig = null; this._render(st); };
@@ -106,10 +111,11 @@ class FlightWatcherFar117Card extends HTMLElement {
       ["FDP 60 h in 168 h", f117Min(d.fdp7_room) / F117_LIM.fdp7],
       ["FDP 190 h in 672 h", f117Min(d.fdp28_room) / F117_LIM.fdp28]];
     rooms.sort((x, y) => x[1] - y[1]);
-    const fit = d.syd_fit === true ? `<span class="chip ok">SYD turn fits</span>`
-      : d.syd_fit === false ? `<span class="chip no">SYD turn would bust</span>` : "";
+    const fl = f117Esc(this._fit || "Typical trip");
+    const fit = d.syd_fit === true ? `<span class="chip ok">${fl} fits</span>`
+      : d.syd_fit === false ? `<span class="chip no">${fl}: no room</span>` : "";
     return `<div class="sel"><div class="selhead"><b>${f117Esc(this._fmtDate(d.date))}</b>
-        ${d.duty ? `<span class="badge">${f117Esc(d.duty)}</span>` : ""} ${fit}</div>
+        ${d.duty ? `<span class="badge">${f117Esc(d.duty)}</span>` : d.code ? `<span class="badge">${f117Esc(d.code)}</span>` : ""} ${fit}</div>
       <div class="muted small">Tightest: ${rooms[0][0]} \u00b7 end of day HST</div></div>
       <div class="tiles">
         ${this._bar("Flight time", d.ft28, d.ft28_room, F117_LIM.ft28, "100/672 h")}
@@ -122,8 +128,8 @@ class FlightWatcherFar117Card extends HTMLElement {
   }
   _legend() {
     return `<div class="legend small"><span><i class="sw green"></i>&gt; 42 h room</span>
-      <span><i class="sw amber"></i>21 to 42 h (one SYD)</span><span><i class="sw red"></i>&lt; 21 h</span>
-      <span class="chip ok mini">\u2713</span> SYD turn fits <span class="chip no mini">\u2717</span> no room</div>`;
+      <span><i class="sw amber"></i>21 to 42 h</span><span><i class="sw red"></i>&lt; 21 h</span>
+      <span class="chip ok mini">\u2713</span> ${f117Esc(this._fit || "typical trip")} fits <span class="chip no mini">\u2717</span> no room</div>`;
   }
   _calendar(days, byDate, sel, today) {
     // one block per month, weeks Monday to Sunday like FLICA
@@ -158,7 +164,8 @@ class FlightWatcherFar117Card extends HTMLElement {
             tabindex="0" role="button" aria-label="${f117Esc(this._fmtDate(iso))}: ${f117Hm(room)} flight time room">
           <div class="dn">${dd}${warn ? " \u26a0" : ""}</div>
           ${d.duty ? `<div class="duty">${f117Esc(String(d.duty).split(",")[0])}</div>`
-            : d.trip ? `<div class="duty lay">${f117Esc(d.dest || "trip")}</div>` : `<div class="duty">${chip}</div>`}
+            : d.trip ? `<div class="duty lay">${f117Esc(d.dest || "trip")}</div>`
+            : d.code ? `<div class="duty lay">${f117Esc(d.code)}</div>` : `<div class="duty">${chip}</div>`}
           <div class="room">${f117Hm(room)}</div></div>`;
       }
       return `<div class="mon">${F117_MONTH[m - 1]} ${y}</div><div class="grid">${hdr}${cells}</div>`;
@@ -209,7 +216,7 @@ class FlightWatcherFar117Card extends HTMLElement {
   getCardSize() { return 12; }
   getGridOptions() { return { columns: "full" }; }
 }
-customElements.define("flight-watcher-far117-card", FlightWatcherFar117Card);
+customElements.define("flight-watcher-far-forecast-card", FlightWatcherFar117Card);
 window.customCards = window.customCards || [];
-window.customCards.push({ type: "flight-watcher-far117-card", name: "Flight Watcher FAR 117 forecast",
-  description: "Rolling FAR 117 flight time, FDP and 30 in 7 rest by day, with SYD-turn fit for bidding" });
+window.customCards.push({ type: "flight-watcher-far-forecast-card", name: "Flight Watcher FAR 117 forecast",
+  description: "Rolling FAR 117 flight time, FDP and 30 in 7 rest by day, with a typical-trip fit for bidding" });

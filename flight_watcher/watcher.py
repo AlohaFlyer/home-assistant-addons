@@ -80,7 +80,7 @@ import pdbshare as PS
 import mirror as MR  # 1.8.0: the FLICA mirror (ingress page flica)
 import opendays as OD  # 1.8.4: the pot alerts' open days filter
 
-VERSION = "1.8.11"
+VERSION = "1.8.12"
 BASE = "https://ha2.flica.net"
 DATA = os.environ.get("FLIGHT_WATCHER_DATA", "/data")
 STATE_FILE = f"{DATA}/state.json"
@@ -1535,6 +1535,12 @@ def entity_defs():
                                       "json_attributes_topic": f"{T}/working_flight",
                                       "json_attributes_template": "{{ value_json.attributes | tojson }}",
                                       "icon": "mdi:airplane-takeoff"}),
+        # 1.8.12 (Ryan, Dec 26 2026): the FAR 117 forecast by day (14 CFR 117.23(b)(1), 117.23(c), 117.25(b)) for this
+        # pilot, retained; Hark computes it from his own trips and schedule and publishes the data daily (the Watcher
+        # only declares the entity, so a second pilot's portal serves his own). The far-forecast card reads it.
+        ("sensor", "far_forecast", {"name": "FAR 117 forecast", "state_topic": f"{T}/far_forecast/state",
+                                    "json_attributes_topic": f"{T}/far_forecast/attributes",
+                                    "icon": "mdi:airplane-clock"}),
         # 1.7.1 (FW-0070): the next bid calendar alert (bidcal.py), with its cycle's dates and where they came from
         ("sensor", "bid_calendar", {"name": "Bid calendar", "state_topic": f"{T}/bid_calendar",
                                     "value_template": "{{ value_json.next_at }}", "device_class": "timestamp",

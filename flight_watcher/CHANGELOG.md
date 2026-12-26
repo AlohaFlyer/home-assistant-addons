@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.8.12
+
+Ryan (Dec 26, 2026: "Make it work for James's account too for his data"). Built by Hark. Fixes 1.8.11's card never
+deploying and gives every pilot his own FAR 117 forecast; no FLICA, option, pay model or Watcher logic change.
+
+- The card is now `flight-watcher-far-forecast-card` (`cards.CARD_RE` takes letters only, so 1.8.11's `far117` file was
+  skipped and never reached /local/).
+- New discovery entity `sensor.<prefix>_far_forecast` (oid `far_forecast`, core feature, retained topics
+  `<prefix>/far_forecast/state` and `/attributes`): the Watcher only declares it; Hark publishes each pilot's data daily
+  from his own trips (`own_trip_times`), keeping only trips still on his schedule (a trip replaced by SICK or VAC drops
+  out) plus Ryan's planned sick days. Each day carries its FLICA code (SICK, VAC, SCR, GDO), and `fit_label` names the
+  pilot's typical trip (his most frequent pairing) that the fit chip tests.
+- The card reads `sensor.flight_watcher_far_forecast`; a second pilot's copy reads his own (cards.pilot_copy), and his
+  portal shows it at the end of the Schedule tab (portal_layout.json).
+
 ## 1.8.11
 
 Ryan (Dec 26, 2026: "This forecast needs to be incorporated into the FW page ... forecast into February to help us do the
