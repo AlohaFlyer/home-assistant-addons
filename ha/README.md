@@ -4,6 +4,13 @@ Copies of the Flight Watcher pieces that live in Home Assistant on Pako HI rathe
 review and history (FW-0036). Nothing in this folder is loaded by Home Assistant or by the app, and the app store
 ignores it (no `config.yaml`).
 
+## Pending on Pako (1.8.11): FAR 117 forecast card
+
+Ryan, Dec 26, 2026 (FAR 117 forecast into February for the NAVBLUE bid). Once Flight Watcher 1.8.11 is live, add one card
+`{"grid_options": {"columns": "full"}, "type": "custom:flight-watcher-far117-card"}` to view `details` (or a new view
+`far117`, title "FAR 117", wherever Ryan picks). It reads `sensor.hark_far117_forecast` (Hark, retained MQTT). Undo:
+remove that one card.
+
 ## Applied on Pako 2026-11-18 about 08:04 HST (1.7.12): the Details view's data age stamp
 
 Ryan, Nov 17 (approved for 1.7.12): "Replace the two clocks ("updated" and "Last check") with one "data age" stamp. Turn

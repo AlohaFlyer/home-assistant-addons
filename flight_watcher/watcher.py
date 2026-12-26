@@ -80,7 +80,7 @@ import pdbshare as PS
 import mirror as MR  # 1.8.0: the FLICA mirror (ingress page flica)
 import opendays as OD  # 1.8.4: the pot alerts' open days filter
 
-VERSION = "1.8.10"
+VERSION = "1.8.11"
 BASE = "https://ha2.flica.net"
 DATA = os.environ.get("FLIGHT_WATCHER_DATA", "/data")
 STATE_FILE = f"{DATA}/state.json"

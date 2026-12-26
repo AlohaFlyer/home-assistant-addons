@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.8.11
+
+Ryan (Dec 26, 2026: "This forecast needs to be incorporated into the FW page ... forecast into February to help us do the
+February NAVBLUE bidding", "Also 30 in 7 rest", "Hand FW tab builds to Hark"). Built by Hark. A new card only; no FLICA,
+portal contract, option, pay model or Watcher change.
+
+- `custom:flight-watcher-far117-card` (www/flight-watcher-far117-card.js, shipped and loaded like the other cards) reads
+  `sensor.hark_far117_forecast`, which Hark publishes every morning over retained MQTT (`hark/far117/state`,
+  `hark/far117/attributes`; discovery `homeassistant/sensor/hark_far117_v3/config`). One row per day with the rolling
+  14 CFR 117 values at the end of that day HST: 117.23(b)(1) flight time in 672 h (100:00), 117.23(c)(1) and (2) FDP in
+  168 h (60:00) and 672 h (190:00), 117.25(b) longest free period in 168 h (30 h), and `syd_fit`: whether a typical SYD
+  turn (H3697 shape) starting that day stays legal on every limit without touching another trip. Trips Ryan is sick or on
+  VAC for are left out (Hark's `SICK_THROUGH`, Dec 26: through Jan 10, 2027).
+- Layout from the Tribal Council (Dec 26): the selected day's four limits as bars naming the tightest, then a Monday to
+  Sunday calendar heatmap colored by flight-time room (green over 42 h, amber 21 to 42 h = one SYD turn, red under 21 h),
+  the pairing on its first day and the layover station after, a SYD-fit chip on open days; tap a day for its numbers.
+  Information only. Rendered at 390 px light and dark and 1100 px with no page errors.
+- Dashboard: add `{"grid_options": {"columns": "full"}, "type": "custom:flight-watcher-far117-card"}` once 1.8.11 is live
+  (see ha/README.md).
+
 ## 1.8.10
 
 Ryan (Dec 19, 2026: "Do all of these"): after 1.8.9 and the H3815B +15% mark, November read $290.12 under the Dec 22
